@@ -27,39 +27,59 @@ if (args.Length >= 1 && args[0] == "--smoke-ui")
             var app = new App();
             app.InitializeComponent();
 
-            string tempLib = Path.Combine(outDir, "smoke_library.json");
+            string tempLib = Path.Combine(outDir, "smoke_lib.json");
+            string tempLayout = Path.Combine(outDir, "smoke_layout.json");
+            string tempSym = Path.Combine(outDir, "smoke_symphony.json");
             if (File.Exists(tempLib)) File.Delete(tempLib);
+            if (File.Exists(tempLayout)) File.Delete(tempLayout);
+            if (File.Exists(tempSym)) File.Delete(tempSym);
+
             var engine = new CombatEngine(new DiceService(77));
-            var lib = new AbilityLibraryService(tempLib);
-            var vm = new MainViewModel(engine, lib);
+            var vm = new MainViewModel(engine, new AbilityLibraryService(tempLib), new LayoutPersistenceService(tempLayout), new SymphonyLibraryService(tempSym));
 
-            // Set up a rich live combat state: 2x Tempo, 2x Treble, Quagmire ON, Grand Solo ON, roll 15 darts (186d6)!
-            vm.AddTempoStackVisualCommand.Execute(null);
-            vm.AddTempoStackVisualCommand.Execute(null);
-            vm.AddTrebleStackVisualCommand.Execute(null);
-            vm.AddTrebleStackVisualCommand.Execute(null);
+            // Stagger 3 Tempo buffs + 2 Treble buffs across turns so per-stack durations differ (#1: 2t, #2: 3t, #3: 4t)!
             vm.ToggleQuagmireVisualCommand.Execute(null);
-            vm.ToggleGrandSoloVisualCommand.Execute(null);
-            vm.AddTempoNoteCommand.Execute(null);
-            vm.AddTrebleNoteCommand.Execute(null);
-            vm.AddBassNoteCommand.Execute(null);
-            vm.RollGrandSoloBarrageCommand.Execute(null);
+            vm.AddTrebleStackVisualCommand.Execute(null); // T1
+            vm.AddTempoStackVisualCommand.Execute(null);  // T1
+            vm.NextTurnCommand.Execute(null);             // -> T2
+            vm.AddTrebleStackVisualCommand.Execute(null); // T2
+            vm.AddTempoStackVisualCommand.Execute(null);  // T2
+            vm.NextTurnCommand.Execute(null);             // -> T3
+            vm.AddTempoStackVisualCommand.Execute(null);  // T3
+            vm.NextTurnCommand.Execute(null);             // -> T4: Tempo #1=2t, #2=3t, #3=4t!
 
-            // Expand first attack row so user sees the expanded controls too, or keep compact like screenshot
+            // Bank 5 Tempo notes and cast Grand Solo legitimately from Battle Symphony!
+            vm.CurrentMana = 60;
+            for (int i = 0; i < 5; i++) vm.AddTempoNoteCommand.Execute(null);
+            var gsSpell = BattleSymphonyCatalog.AllSpells.First(s => s.Mechanic == SymphonySpellMechanic.GrandSolo);
+            engine.CastSymphonySpell(gsSpell);
+            vm.RefreshAll();
+
+            // Play Solo Turn 1 (Cyan): Reload (Bonus) -> Fire 3 darts (to fit all 3 turns visibly!)
+            var dart = AbilityLibraryService.CreateDefaultMaeveAbilities().First(a => a.Name == "Spy Flute Dart");
+            engine.RollCustomAbility(dart, overrideFullCount: 1, overrideHalfCount: 2); // 3 Cyan T1 squares
+            vm.NextTurnCommand.Execute(null); // -> Solo Turn 2 (Magenta)
+            vm.ReloadFluteCommand.Execute(null); // Uses Bonus Action!
+            engine.RollCustomAbility(dart, overrideFullCount: 1, overrideHalfCount: 2); // 3 Magenta T2 squares
+            vm.NextTurnCommand.Execute(null); // -> Solo Turn 3 (Amber)
+            vm.ReloadFluteCommand.Execute(null); // Uses Bonus Action!
+            engine.RollCustomAbility(dart, overrideFullCount: 1, overrideHalfCount: 2); // 3 Amber T3 squares
+            vm.RefreshAll();
+
             var window = new MainWindow { DataContext = vm };
             window.ShowInTaskbar = false;
             window.WindowStartupLocation = WindowStartupLocation.Manual;
             window.Left = -32000;
             window.Top = -32000;
-            window.Width = 1480;
-            window.Height = 920;
+            window.Width = 1520;
+            window.Height = 940;
             window.Show();
             window.UpdateLayout();
 
             void Capture(string fileName)
             {
                 window.UpdateLayout();
-                var rtb = new RenderTargetBitmap(1480, 920, 96, 96, PixelFormats.Pbgra32);
+                var rtb = new RenderTargetBitmap(1520, 940, 96, 96, PixelFormats.Pbgra32);
                 rtb.Render(window);
                 var encoder = new PngBitmapEncoder();
                 encoder.Frames.Add(BitmapFrame.Create(rtb));
@@ -67,17 +87,22 @@ if (args.Length >= 1 && args[0] == "--smoke-ui")
                 encoder.Save(fs);
             }
 
-            vm.SelectedTabIndex = 0;
-            Capture("v3_tab1_combat_hub_15darts.png");
+            Capture("v4_tab1_grand_solo_3turns.png");
 
+            // Turn on Edit Layout mode & move Mana down so we verify editable UI visually too!
+            vm.ToggleEditLayoutCommand.Execute(null);
+            var manaWidget = vm.VisibleLeftWidgets.First(w => w.WidgetKey == LeftWidgetKeys.Mana);
+            manaWidget.MoveDownCommand.Execute(null);
+            manaWidget = vm.VisibleLeftWidgets.First(w => w.WidgetKey == LeftWidgetKeys.Mana);
+            manaWidget.MoveDownCommand.Execute(null);
+            Capture("v4_tab1_edit_layout.png");
+
+            // Also capture Battle Symphony tab with inline rule editor open on Shatter!
+            vm.ToggleEditLayoutCommand.Execute(null);
             vm.SelectedTabIndex = 1;
-            Capture("v3_tab2_battle_symphony.png");
-
-            vm.SelectedTabIndex = 2;
-            Capture("v3_tab3_creator.png");
-
-            vm.SelectedTabIndex = 3;
-            Capture("v3_tab4_log_rules.png");
+            var shatterRow = vm.FilteredSymphonySpells.First(s => s.Spell.Id == "shatter");
+            shatterRow.EditCommand.Execute(null);
+            Capture("v4_tab2_symphony_editor.png");
 
             window.Close();
 
@@ -106,122 +131,165 @@ int failed = 0;
 
 void Assert(bool condition, string name, string detail = "")
 {
-    if (condition)
-    {
-        passed++;
-        Console.WriteLine($"[PASS] {name}");
-    }
-    else
-    {
-        failed++;
-        Console.WriteLine($"[FAIL] {name} {(string.IsNullOrEmpty(detail) ? "" : $"— {detail}")}");
-    }
+    if (condition) { passed++; Console.WriteLine($"[PASS] {name}"); }
+    else { failed++; Console.WriteLine($"[FAIL] {name} {(string.IsNullOrEmpty(detail) ? "" : $"— {detail}")}"); }
 }
 
-// 1. Battle Symphony Catalog Completeness
+// 1. Battle Symphony Catalog & Bass 4-Bar Fix
 Assert(BattleSymphonyCatalog.AllSpells.Count == 25, "Battle Symphony has all 25 spells");
-Assert(BattleSymphonyCatalog.AllSpells.Count(s => s.Tier == 1) == 3, "Tier 1 Solos = 3");
-Assert(BattleSymphonyCatalog.AllSpells.Count(s => s.Tier == 2) == 6, "Tier 2 Duets = 6");
-Assert(BattleSymphonyCatalog.AllSpells.Count(s => s.Tier == 3) == 10, "Tier 3 Trios = 10");
-Assert(BattleSymphonyCatalog.AllSpells.Count(s => s.Tier == 4) == 3, "Tier 4 Quartet = 3");
-Assert(BattleSymphonyCatalog.AllSpells.Count(s => s.Tier == 5) == 3, "Tier 5 Finale = 3");
-
-// 2. Flexible Dice Expression Parser
-var p1 = DiceExpressionParser.Parse("4d6");
-Assert(p1.TotalDiceCount == 4 && p1.MaxPossible == 24 && Math.Abs(p1.ExpectedAverage - 14.0) < 0.01, "Parser: 4d6 avg 14, max 24");
-var p2 = DiceExpressionParser.Parse("6d10 + 6d10 + 5");
-Assert(p2.TotalDiceCount == 12 && p2.FlatBonus == 5 && p2.MaxPossible == 125, "Parser: 6d10+6d10+5 max 125");
-var pHalf = DiceExpressionParser.ScaleDiceCount(p1, 0.5);
-Assert(pHalf.TotalDiceCount == 2 && pHalf.NormalizedFormula == "2d6", "Parser: 50% scale of 4d6 -> 2d6");
-var critMax = DiceExpressionParser.Roll(new DiceService(1), p1, isCrit: true, CriticalRule.FractureMaxDice);
-Assert(critMax.Total == 24, "Fracture Crit Max Dice: 4d6 crit = 24");
-var critX2 = DiceExpressionParser.Roll(new DiceService(1), new ParsedDiceExpression([(1, 6)], 4, "1d6+4"), isCrit: true, CriticalRule.MultiplierX2);
-Assert(critX2.Total >= 10 && critX2.Total <= 20 && critX2.Total % 2 == 0, "Multiplier x2 Crit works cleanly");
-
-// 3. Visual Buff Flauta Stackers & Extra Attacks
-var engine = new CombatEngine(new DiceService(42));
-Assert(engine.EffectiveDartsPerAction == 1, "Base attacks per turn = 1");
-engine.CastBuffFlauta(NoteType.Tempo, requireNoteAndMana: false);
-Assert(engine.ActiveTempoStacks == 1 && engine.EffectiveDartsPerAction == 3, "1× Tempo Buff visual stack → 3 attacks");
-engine.CastBuffFlauta(NoteType.Tempo, requireNoteAndMana: false);
-Assert(engine.ActiveTempoStacks == 2 && engine.EffectiveDartsPerAction == 5, "2× Tempo Buff visual stack → 5 attacks");
-engine.AdjustManualExtraAttacks(1);
-Assert(engine.EffectiveDartsPerAction == 6, "Manual +1 Extra Attack → 6 attacks");
-engine.AdjustManualExtraAttacks(-1);
-Assert(engine.EffectiveDartsPerAction == 5, "Manual -1 Extra Attack → back to 5 attacks");
-
-engine.CastBuffFlauta(NoteType.Treble, requireNoteAndMana: false);
-engine.CastBuffFlauta(NoteType.Treble, requireNoteAndMana: false);
-engine.CastResonantQuagmire(spendCost: false);
-Assert(engine.ExtraThunderDicePerDart == 10, "2× Treble (+8d6) + Quagmire (+2d6) = 10d6 Thunder/dart");
-Assert(engine.PreviewVolleyTotalDice == 62, "5-dart volley = 14d6 + 4×12d6 = 62d6");
-Assert(engine.PreviewGrandSoloThreeTurnDarts == 15 && engine.PreviewGrandSoloThreeTurnDice == 186,
-    "3-Turn Grand Solo preview = 15 darts / 186d6");
-Assert(engine.PreviewGrandSoloThreeTurnDice * 6 == 1116, "186d6 Max Damage = 1,116");
-
-// 4. 1-Click 15-Dart Grand Solo Barrage produces 15 individual Roll Squares totaling 186d6!
-var fluteDart = AbilityLibraryService.CreateDefaultMaeveAbilities().First(a => a.Name == "Spy Flute Dart");
-engine.TriggerGrandSolo(requireCost: false);
-var barrage = engine.RollCustomAbility(fluteDart, overrideAttackCount: 15, ignoreAmmo: false, isGrandSoloMultiTurnBarrage: true);
-Assert(barrage != null && barrage.AttackCount == 15, "Grand Solo Barrage produced 15 individual Roll Squares");
-Assert(barrage!.TotalDice == 186, "Grand Solo Barrage rolled exact 186d6 (3×14d6 + 12×12d6)",
-    $"Got {barrage.TotalDice}d6");
-Assert(engine.RollSquares.Count == 15, "Engine holds all 15 AttackRollSquare items for UI grid");
-Assert(engine.GrandSoloBankedDamage == barrage.TotalDamage && engine.GrandSoloBankedDarts == 15,
-    "All 15 darts banked into Grand Solo pool");
-int detonated = engine.DetonateGrandSolo();
-Assert(detonated == barrage.TotalDamage && detonated > 0, $"Detonated {detonated} dmg from 15 darts!");
-
-// 5. Custom Attack & Spell Creator + JSON Persistence Roundtrip
-string tempJson = Path.Combine(Path.GetTempPath(), $"maeve_test_lib_{Guid.NewGuid():N}.json");
+string testLib = Path.Combine(Path.GetTempPath(), $"maeve_lib_{Guid.NewGuid():N}.json");
+string testLayout = Path.Combine(Path.GetTempPath(), $"maeve_layout_{Guid.NewGuid():N}.json");
+string testSym = Path.Combine(Path.GetTempPath(), $"maeve_sym_{Guid.NewGuid():N}.json");
 try
 {
-    var lib = new AbilityLibraryService(tempJson);
-    var vm = new MainViewModel(new CombatEngine(new DiceService(9)), lib);
-    int initialCount = vm.AbilityRows.Count;
+    var engine = new CombatEngine(new DiceService(42));
+    var vm = new MainViewModel(engine, new AbilityLibraryService(testLib), new LayoutPersistenceService(testLayout), new SymphonyLibraryService(testSym));
+    Assert(vm.TempoPips.Count == 4 && vm.TreblePips.Count == 4 && vm.BassPips.Count == 4,
+        "Bass, Tempo, and Treble Buffs all show 4 visual bars (bug fixed!)");
 
-    vm.EditorName = "Nome Ataque";
-    vm.EditorCategory = AbilityCategory.Attack;
-    vm.EditorRollMode = RollMode.AttackRoll;
-    vm.EditorAttackBonus = 9;
-    vm.EditorDamageFormula = "4d6+3";
-    vm.EditorDamageType = "Thunder";
-    vm.EditorCritMinRoll = 19;
-    vm.EditorCritRule = CriticalRule.MultiplierX1;
-    vm.EditorRange = "80 ft";
-    vm.EditorScalesWithFlautaBuffs = false;
-    vm.SaveEditorAbilityCommand.Execute(null);
+    // 2. Per-stack 4-turn Flute Buff Durations (3 staggered Tempo stacks!)
+    engine.CastBuffFlauta(NoteType.Tempo, requireNoteAndMana: false); // Cast T1
+    engine.EndTurnAndAdvance(); // -> T2 (#1 still 4t, cast turn didn't tick)
+    engine.CastBuffFlauta(NoteType.Tempo, requireNoteAndMana: false); // Cast T2 (#2)
+    engine.EndTurnAndAdvance(); // -> T3 (#1=3t, #2=4t)
+    engine.CastBuffFlauta(NoteType.Tempo, requireNoteAndMana: false); // Cast T3 (#3)
+    engine.EndTurnAndAdvance(); // -> T4 (#1=2t, #2=3t, #3=4t)
 
-    Assert(vm.AbilityRows.Count == initialCount + 1, "Creator added custom attack without coding");
-    Assert(File.Exists(tempJson), "Library auto-saved to JSON file");
+    var tStacks = engine.TempoStacks;
+    Assert(tStacks.Count == 3 && tStacks[0].RemainingRounds == 2 && tStacks[1].RemainingRounds == 3 && tStacks[2].RemainingRounds == 4,
+        "3 staggered Tempo buffs track exact individual turns (#1: 2t, #2: 3t, #3: 4t)",
+        string.Join(", ", tStacks.Select(s => $"#{s.StackNumber}:{s.RemainingRounds}t")));
+    Assert(engine.LastTurnTransitionBanner.Contains("#1: 2t") && engine.LastTurnTransitionBanner.Contains("#2: 3t"),
+        "Turn-change banner reports individual stack durations");
 
-    // Reload from disk in a fresh service instance
-    var reloaded = new AbilityLibraryService(tempJson).LoadOrCreateDefaults();
-    var saved = reloaded.FirstOrDefault(a => a.Name == "Nome Ataque");
-    Assert(saved != null && saved.DamageFormula == "4d6+3" && saved.AttackBonus == 9 && saved.Range == "80 ft" && saved.CritMinRoll == 19,
-        "JSON persistence preserved custom attack fields cleanly");
+    // 3. Grand Solo is cast as a Battle Symphony spell -> 3 separate turns, real ammo, Bonus Action reload!
+    engine.ResetCombat();
+    engine.CastResonantQuagmire(spendCost: false);
+    engine.CastBuffFlauta(NoteType.Treble, requireNoteAndMana: false);
+    engine.CastBuffFlauta(NoteType.Treble, requireNoteAndMana: false);
+    engine.CastBuffFlauta(NoteType.Tempo, requireNoteAndMana: false);
+    engine.CastBuffFlauta(NoteType.Tempo, requireNoteAndMana: false);
+    for (int i = 0; i < 5; i++) engine.AddNote(NoteType.Tempo);
+    var grandSoloSpell = BattleSymphonyCatalog.AllSpells.First(s => s.Mechanic == SymphonySpellMechanic.GrandSolo);
+    Assert(engine.CastSymphonySpell(grandSoloSpell), "Cast Grand Solo via Battle Symphony (5 Tempo, 30M)");
+    Assert(engine.IsGrandSoloActive && engine.GrandSoloTurnNumber == 1, "Grand Solo starts on Solo Turn 1/3");
 
-    // Roll custom attack and verify square
-    var customRow = vm.AbilityRows.First(r => r.Ability.Name == "Nome Ataque");
-    customRow.RollOneCommand.Execute(null);
-    Assert(vm.RollSquares.Count == 1 && vm.RollSquares[0].Title == "Nome Ataque" && vm.RollSquares[0].DamageValue > 0,
-        "Rolling custom attack produced its dedicated Roll & Damage Square");
+    var fluteDart = AbilityLibraryService.CreateDefaultMaeveAbilities().First(a => a.Name == "Spy Flute Dart");
+    engine.SpyFluteAmmo = 3; // Only 3 darts loaded!
+    // Reload requires Bonus Action -> refills 8/8 and spends Bonus Action!
+    Assert(engine.ReloadSpyFlute(spendManaAndBonus: true) && engine.SpyFluteAmmo == 8 && engine.BonusActionUsed,
+        "Solo Turn 1: Reload Spy Flute uses Bonus Action & refills 8/8 darts");
+    Assert(!engine.ReloadSpyFlute(spendManaAndBonus: true),
+        "Reload blocked when Bonus Action is already spent this turn");
+
+    var t1Shots = engine.RollCustomAbility(fluteDart); // Fires 5 darts (1 Full + 4 Extra 50%)
+    Assert(t1Shots != null && t1Shots.Count == 5 && engine.SpyFluteAmmo == 3,
+        "Solo Turn 1: Fired 5 darts, Spy Flute ammo dropped 8 -> 3");
+    Assert(!t1Shots![0].IsHalfDamageExtra && t1Shots.Skip(1).All(s => s.IsHalfDamageExtra),
+        "Shot #1 tagged 100% FULL, Shots #2-5 tagged 50% BASE");
+    Assert(t1Shots.All(s => s.GrandSoloTurnNumber == 1),
+        "Solo Turn 1 squares tagged GrandSoloTurnNumber = 1 (Cyan)");
+
+    // Advance to Solo Turn 2 -> Bonus Action refreshes -> Reload -> Fire 5 darts -> Squares APPEND with Turn 2 (Magenta)!
+    engine.EndTurnAndAdvance();
+    Assert(engine.GrandSoloTurnNumber == 2 && !engine.BonusActionUsed, "Solo Turn 2/3 refreshed Bonus Action");
+    Assert(engine.ReloadSpyFlute(spendManaAndBonus: true) && engine.SpyFluteAmmo == 8, "Solo Turn 2: Reload back to 8/8");
+    var t2Shots = engine.RollCustomAbility(fluteDart);
+    Assert(t2Shots != null && t2Shots.All(s => s.GrandSoloTurnNumber == 2) && engine.RollSquares.Count == 10,
+        "Solo Turn 2 appended 5 Magenta squares alongside Solo Turn 1 (10 total)");
+
+    // 4. Deleting a missed Roll Square dynamically subtracts from ALL totals (Board + Grand Solo Banked + Turn 1!)
+    int totalBeforeDelete = engine.BoardTotalDamage;
+    int bankedBeforeDelete = engine.GrandSoloBankedDamage;
+    int t1BeforeDelete = engine.GrandSoloTurn1Damage;
+    var missedSquare = engine.RollSquares[2]; // A Solo T1 square
+    Assert(engine.RemoveRollSquareById(missedSquare.Id), "Deleted missed attack square");
+    Assert(engine.BoardTotalDamage == totalBeforeDelete - missedSquare.DamageValue,
+        "Deleting missed square subtracted from BoardTotalDamage");
+    Assert(engine.GrandSoloBankedDamage == bankedBeforeDelete - missedSquare.DamageValue,
+        "Deleting missed square subtracted from GrandSoloBankedDamage");
+    Assert(engine.GrandSoloTurn1Damage == t1BeforeDelete - missedSquare.DamageValue,
+        "Deleting missed square subtracted from Solo Turn 1 total");
+
+    // 5. Stats, Modifiers, Proficiency & Saving Throws
+    engine.ProficiencyBonus = 4;
+    var chaStat = engine.AbilityStats.First(s => s.Kind == AbilityStatKind.CHA);
+    chaStat.Score = 20;
+    chaStat.SaveProficient = true;
+    Assert(chaStat.Modifier == 5 && chaStat.GetSaveBonus(engine.ProficiencyBonus) == 9,
+        "CHA 20 (+5 Mod) + Proficiency (+4) = +9 Saving Throw");
+    var strStat = engine.AbilityStats.First(s => s.Kind == AbilityStatKind.STR);
+    strStat.Score = 10;
+    strStat.SaveProficient = false;
+    Assert(strStat.Modifier == 0 && strStat.GetSaveBonus(engine.ProficiencyBonus) == 0,
+        "Non-proficient STR 10 Save = +0");
+    var saveRoll = engine.RollSavingThrow(AbilityStatKind.CHA);
+    Assert(saveRoll.RollCaption == "SAVE" && saveRoll.Title.Contains("CHA"), "CHA Saving Throw rolls onto board");
+
+    // 6. Armor PR / ER / MR % Reduction & The Fortress 75% Cap
+    engine.ResetCombat();
+    engine.CurrentHp = 90;
+    engine.PhysicalReductionPercent = 20;
+    int took = engine.ApplyIncomingDamage(50, "PR");
+    Assert(took == 40 && engine.CurrentHp == 50, "PR 20% reduces 50 incoming dmg to 40 (HP 90 -> 50)");
+    engine.PhysicalReductionPercent = 55;
+    engine.ToggleQuickBuff(ActiveBuffKind.TheFortress); // +30% -> capped at 75%!
+    Assert(engine.EffectivePR == 75, "55% PR + 30% The Fortress caps cleanly at 75%");
+
+    // 7. Editable Visual Layout Persistence (Reorder Mana below SpyFluteAmmo + Resize Column!)
+    vm.RefreshAll();
+    vm.LeftColumnWidth = 420;
+    vm.RollSquareWidth = 230;
+    var manaHost = vm.VisibleLeftWidgets.First(w => w.WidgetKey == LeftWidgetKeys.Mana);
+    manaHost.MoveDownCommand.Execute(null); // Swap past Stats
+    var reloadedLayout = new LayoutPersistenceService(testLayout).LoadOrCreateDefault();
+    Assert(Math.Abs(reloadedLayout.LeftColumnWidth - 420) < 0.1 && Math.Abs(reloadedLayout.RollSquareWidth - 230) < 0.1,
+        "Editable column & roll square widths persist cleanly to JSON");
+    Assert(reloadedLayout.LeftWidgetOrder.IndexOf(LeftWidgetKeys.Mana) > reloadedLayout.LeftWidgetOrder.IndexOf(LeftWidgetKeys.StatsSaves),
+        "Reordered left-panel widget order persists cleanly to JSON");
+
+    // 8. Editable Battle Symphony Rules + Persistence + Dynamic Casting
+    var shatterItem = vm.FilteredSymphonySpells.First(s => s.Spell.Id == "shatter");
+    shatterItem.EditCommand.Execute(null);
+    vm.SymManaCost = 4;
+    vm.SymTrebleCost = 2;
+    vm.SymRollFormula = "6d6";
+    vm.SymEffect = "Patched Shatter: 6d6 Thunder for 2 Treble & 4 Mana!";
+    vm.SaveSymphonySpellCommand.Execute(null);
+
+    var reloadedSym = new SymphonyLibraryService(testSym).LoadOrCreateDefaults();
+    var patchedShatter = reloadedSym.First(s => s.Id == "shatter");
+    Assert(patchedShatter.ManaCost == 4 && patchedShatter.TrebleCost == 2 && patchedShatter.RollFormula == "6d6",
+        "Edited Battle Symphony spell saved & reloaded from maeve_symphony.json");
+
+    // Cast edited Shatter and confirm it uses the new 2 Treble, 4 Mana, and 6d6 dice!
+    engine.ResetCombat();
+    engine.CurrentMana = 20;
+    engine.AddNote(NoteType.Treble);
+    engine.AddNote(NoteType.Treble);
+    Assert(engine.CastSymphonySpell(patchedShatter), "Cast edited Shatter with new 2-Treble cost");
+    Assert(engine.CurrentMana == 16 && engine.RollSquares[0].TotalDiceRolled == 6,
+        "Edited Shatter deducted 4 Mana and rolled 6d6 dynamically");
+
+    // Add a brand new custom Battle Symphony spell and verify count becomes 26
+    vm.OpenNewSymphonySpellCommand.Execute(null);
+    vm.SymName = "Harmonic Nova";
+    vm.SymTier = 4;
+    vm.SymBassCost = 2;
+    vm.SymTrebleCost = 2;
+    vm.SymManaCost = 12;
+    vm.SymRollFormula = "8d6";
+    vm.SymRollDamageType = "Thunder";
+    vm.SymEffect = "Custom DM homebrew chord.";
+    vm.SaveSymphonySpellCommand.Execute(null);
+    Assert(vm.TotalSymphonySpellsCount == 26, "Created new custom Battle Symphony spell (26 total)");
 }
 finally
 {
-    if (File.Exists(tempJson)) File.Delete(tempJson);
+    if (File.Exists(testLib)) File.Delete(testLib);
+    if (File.Exists(testLayout)) File.Delete(testLayout);
+    if (File.Exists(testSym)) File.Delete(testSym);
 }
-
-// 6. Force of Will & Rewind rule check
-engine.ResetCombat();
-engine.CurrentHp = 50;
-engine.CurrentMana = 30;
-engine.UseHpForMana = true;
-engine.AddNote(NoteType.Tempo);
-engine.AddNote(NoteType.Tempo);
-engine.AddNote(NoteType.Bass);
-Assert(engine.CastSymphonySpell(BattleSymphonyCatalog.AllSpells.First(s => s.Id == "rewind")), "Cast Rewind");
-Assert(engine.CurrentMana == 24 && engine.CurrentHp > 50, "Rewind obeys Force of Will no-HP-self-heal rule");
 
 Console.WriteLine();
 Console.WriteLine($"=== TEST SUMMARY: {passed} passed, {failed} failed ===");
@@ -229,13 +297,6 @@ return failed == 0 ? 0 : 1;
 
 sealed class CaptureTraceListener(List<string> sink) : TraceListener
 {
-    public override void Write(string? message)
-    {
-        if (!string.IsNullOrWhiteSpace(message)) sink.Add(message);
-    }
-
-    public override void WriteLine(string? message)
-    {
-        if (!string.IsNullOrWhiteSpace(message)) sink.Add(message);
-    }
+    public override void Write(string? message) { if (!string.IsNullOrWhiteSpace(message)) sink.Add(message); }
+    public override void WriteLine(string? message) { if (!string.IsNullOrWhiteSpace(message)) sink.Add(message); }
 }

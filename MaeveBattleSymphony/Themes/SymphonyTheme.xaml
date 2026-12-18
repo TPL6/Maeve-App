@@ -10,6 +10,7 @@
     <conv:LogCategoryToBrushConverter x:Key="LogCatToBrush" />
     <conv:TierToBrushConverter x:Key="TierToBrush" />
     <conv:PositiveCountToVisibilityConverter x:Key="PosCountToVis" />
+    <conv:GrandSoloTurnToBrushConverter x:Key="SoloTurnToBrush" />
 
     <!-- Sleek Dark Obsidian & Violet Palette (inspired by dark tabletop VTT sheets) -->
     <SolidColorBrush x:Key="BgCanvas" Color="#0C0C12" />
@@ -304,6 +305,36 @@
                         </Trigger>
                         <Trigger Property="IsMouseOver" Value="True">
                             <Setter TargetName="TabBorder" Property="Background" Value="#1B192B" />
+                        </Trigger>
+                    </ControlTemplate.Triggers>
+                </ControlTemplate>
+            </Setter.Value>
+        </Setter>
+    </Style>
+
+    <!-- Sleek Vertical GridSplitter -->
+    <Style x:Key="DarkGridSplitter" TargetType="GridSplitter">
+        <Setter Property="Background" Value="Transparent" />
+        <Setter Property="Width" Value="7" />
+        <Setter Property="HorizontalAlignment" Value="Center" />
+        <Setter Property="VerticalAlignment" Value="Stretch" />
+        <Setter Property="ResizeDirection" Value="Columns" />
+        <Setter Property="ResizeBehavior" Value="PreviousAndNext" />
+        <Setter Property="Cursor" Value="SizeWE" />
+        <Setter Property="Template">
+            <Setter.Value>
+                <ControlTemplate TargetType="GridSplitter">
+                    <Grid Background="Transparent">
+                        <Border x:Name="Bar" Width="3" Margin="2,14" CornerRadius="2" Background="#25253A" />
+                    </Grid>
+                    <ControlTemplate.Triggers>
+                        <Trigger Property="IsMouseOver" Value="True">
+                            <Setter TargetName="Bar" Property="Background" Value="#A855F7" />
+                            <Setter TargetName="Bar" Property="Width" Value="4" />
+                        </Trigger>
+                        <Trigger Property="IsDragging" Value="True">
+                            <Setter TargetName="Bar" Property="Background" Value="#FACC15" />
+                            <Setter TargetName="Bar" Property="Width" Value="4" />
                         </Trigger>
                     </ControlTemplate.Triggers>
                 </ControlTemplate>

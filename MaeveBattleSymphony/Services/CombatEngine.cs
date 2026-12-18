@@ -9,6 +9,7 @@ public sealed class CombatEngine
     public const int SpyFluteMaxAmmo = 8;
     public const int SpyFluteBaseDice = 4; // 4d6
     public const int SpyFluteReloadMana = 1;
+    public const int MaxArmorReductionPercent = 75;
 
     private readonly DiceService _dice;
     private readonly List<BankedNote> _notes = [];
@@ -16,13 +17,14 @@ public sealed class CombatEngine
     private readonly List<CombatLogEntry> _log = [];
     private readonly List<AttackRollSquare> _rollSquares = [];
 
-    public CombatEngine(DiceService? dice = null)
+    public CombatEngine(DiceService? dice = null, CharacterProfile? profile = null)
     {
         _dice = dice ?? new DiceService();
+        LoadProfile(profile ?? new CharacterProfile());
         ResetCombat();
     }
 
-    // Core Character Stats (editable directly from the left panel)
+    // Core Character Stats & Profile
     public int MaxHp { get; set; } = 90;
     public int CurrentHp { get; set; } = 90;
     public int MaxMana { get; set; } = 60;
@@ -31,12 +33,22 @@ public sealed class CombatEngine
     public int BaseDodgeBonus { get; set; } = 8;
     public int AttackModifier { get; set; } = 8;
     public int SpellSaveDc { get; set; } = 20;
+    public int ProficiencyBonus { get; set; } = 4;
 
-    // Mode toggles & visual extra attacks
-    public bool UseHpForMana { get; set; } // Force of Will (CHA caster: 1 HP = 1 Mana)
+    // Armor Damage Reduction % (PR / ER / MR)
+    public int PhysicalReductionPercent { get; set; } = 15;
+    public int ElementalReductionPercent { get; set; } = 10;
+    public int MagicalReductionPercent { get; set; } = 10;
+
+    // 6 Ability Scores + Saving Throw Proficiencies
+    public List<AbilityStatEntry> AbilityStats { get; private set; } = CharacterProfile.CreateDefaultStats();
+
+    // Combat Mode Toggles
+    public bool UseHpForMana { get; set; }
     public bool TargetInsideQuagmire { get; set; } = true;
     public bool ForceAttackAdvantage { get; set; }
-    public int ManualExtraAttacks { get; set; }
+    public int ManualFullExtraAttacks { get; set; }
+    public int ManualHalfExtraAttacks { get; set; }
     public QuagmireCostPreset QuagmirePreset { get; set; } = QuagmireCostPreset.OfficialDmGuide;
 
     // Turn & Action Economy
@@ -46,15 +58,15 @@ public sealed class CombatEngine
     public bool ReactionUsed { get; set; }
     public bool DodgeOnlyThisRound { get; set; }
     public bool QuagmireMaintainedThisTurn { get; private set; }
+    public string LastTurnTransitionBanner { get; private set; } = "Turn 1 — Ready.";
 
     // Spy Flute & Harmonic Siphon
     public int SpyFluteAmmo { get; set; } = SpyFluteMaxAmmo;
     public bool HarmonicSiphonUsedThisTurn { get; private set; }
-    public int LastEligibleSiphonHeal { get; private set; }
     public int TotalSiphonHealedInCombat { get; private set; }
     public int TotalDamageDealtInCombat { get; private set; }
 
-    // Composer's Ear & Once-Per-Turn Action Triggers
+    // Composer's Ear & Once-Per-Turn Triggers
     public int? LastComposerRoll { get; private set; }
     public NoteType? LastComposerNote { get; private set; }
     public bool BassTriggerUsed { get; private set; }
@@ -62,32 +74,79 @@ public sealed class CombatEngine
     public bool TrebleTriggerUsed { get; private set; }
     public bool DealtDamageThisTurn { get; private set; }
 
-    // Resonant Quagmire State
+    // Resonant Quagmire
     public bool QuagmireActive { get; private set; }
     public int QuagmireRoundsActive { get; private set; }
 
-    // Grand Solo Frozen Time State
+    // Grand Solo Frozen Time (3 distinct turns, cast from Battle Symphony Tier 5)
     public bool IsGrandSoloActive { get; private set; }
-    public int GrandSoloTurnNumber { get; private set; } // 1..3
-    public int GrandSoloBankedDamage { get; private set; }
-    public int GrandSoloBankedDarts { get; private set; }
-    public int GrandSoloBankedDice { get; private set; }
-    public int GrandSoloBankedCrits { get; private set; }
+    public int GrandSoloTurnNumber { get; private set; } // 1, 2, or 3
     public int LastDetonatedDamage { get; private set; }
 
-    // Last Roll Batch & Roll Squares
+    // Roll Board (source of truth for live totals & miss deletion!)
     public RollBatchSummary? LastRollBatch { get; private set; }
     public IReadOnlyList<AttackRollSquare> RollSquares => _rollSquares;
 
-    // Collections
     public IReadOnlyList<BankedNote> Notes => _notes;
     public IReadOnlyList<ActiveBuff> ActiveBuffs => _buffs;
     public IReadOnlyList<CombatLogEntry> CombatLog => _log;
 
-    // Derived Note Counts & Buff Stacks
+    // === PROFILE LOAD / EXPORT ===
+
+    public void LoadProfile(CharacterProfile profile)
+    {
+        MaxHp = Math.Max(1, profile.MaxHp);
+        CurrentHp = Math.Min(CurrentHp, MaxHp);
+        MaxMana = Math.Max(1, profile.MaxMana);
+        CurrentMana = Math.Min(CurrentMana, MaxMana);
+        BaseSpeed = Math.Clamp(profile.BaseSpeed, 5, 120);
+        BaseDodgeBonus = Math.Clamp(profile.BaseDodgeBonus, -5, 30);
+        AttackModifier = Math.Clamp(profile.AttackModifier, -5, 30);
+        SpellSaveDc = Math.Clamp(profile.SpellSaveDc, 5, 40);
+        ProficiencyBonus = Math.Clamp(profile.ProficiencyBonus, 0, 15);
+        PhysicalReductionPercent = Math.Clamp(profile.PhysicalReductionPercent, 0, MaxArmorReductionPercent);
+        ElementalReductionPercent = Math.Clamp(profile.ElementalReductionPercent, 0, MaxArmorReductionPercent);
+        MagicalReductionPercent = Math.Clamp(profile.MagicalReductionPercent, 0, MaxArmorReductionPercent);
+
+        AbilityStats = profile.Stats is { Count: 6 }
+            ? profile.Stats.Select(s => new AbilityStatEntry
+            {
+                Kind = s.Kind,
+                Score = Math.Clamp(s.Score, 1, 40),
+                SaveProficient = s.SaveProficient
+            }).ToList()
+            : CharacterProfile.CreateDefaultStats();
+    }
+
+    public CharacterProfile ExportProfile() => new()
+    {
+        MaxHp = MaxHp,
+        MaxMana = MaxMana,
+        BaseSpeed = BaseSpeed,
+        BaseDodgeBonus = BaseDodgeBonus,
+        AttackModifier = AttackModifier,
+        SpellSaveDc = SpellSaveDc,
+        ProficiencyBonus = ProficiencyBonus,
+        PhysicalReductionPercent = PhysicalReductionPercent,
+        ElementalReductionPercent = ElementalReductionPercent,
+        MagicalReductionPercent = MagicalReductionPercent,
+        Stats = AbilityStats.Select(s => new AbilityStatEntry
+        {
+            Kind = s.Kind,
+            Score = s.Score,
+            SaveProficient = s.SaveProficient
+        }).ToList()
+    };
+
+    // === DERIVED STATS, ARMOR, BUFFS & LIVE ROLL BOARD TOTALS ===
+
     public int BassCount => _notes.Count(n => n.Type == NoteType.Bass);
     public int TempoCount => _notes.Count(n => n.Type == NoteType.Tempo);
     public int TrebleCount => _notes.Count(n => n.Type == NoteType.Treble);
+
+    public IReadOnlyList<ActiveBuff> TempoStacks => _buffs.Where(b => b.Kind == ActiveBuffKind.FlautaTempo).ToList();
+    public IReadOnlyList<ActiveBuff> TrebleStacks => _buffs.Where(b => b.Kind == ActiveBuffKind.FlautaTreble).ToList();
+    public IReadOnlyList<ActiveBuff> BassStacks => _buffs.Where(b => b.Kind == ActiveBuffKind.FlautaBass).ToList();
 
     public int ActiveTrebleStacks => _buffs.Count(b => b.Kind == ActiveBuffKind.FlautaTreble);
     public int ActiveTempoStacks => _buffs.Count(b => b.Kind == ActiveBuffKind.FlautaTempo);
@@ -99,6 +158,11 @@ public sealed class CombatEngine
     public bool HasAccelerando => _buffs.Any(b => b.Kind == ActiveBuffKind.Accelerando);
     public bool HasTheFortress => _buffs.Any(b => b.Kind == ActiveBuffKind.TheFortress);
     public bool HasFlautaBuffActive => ActiveTrebleStacks > 0 || ActiveTempoStacks > 0 || ActiveBassStacks > 0;
+
+    // Effective Armor Reduction (capped at 75% per Fracture rules; The Fortress adds +30% all)
+    public int EffectivePR => Math.Min(MaxArmorReductionPercent, PhysicalReductionPercent + (HasTheFortress ? 30 : 0));
+    public int EffectiveER => Math.Min(MaxArmorReductionPercent, ElementalReductionPercent + (HasTheFortress ? 30 : 0));
+    public int EffectiveMR => Math.Min(MaxArmorReductionPercent, MagicalReductionPercent + (HasTheFortress ? 30 : 0));
 
     public int QuagmireCastCost => MaeveSpellCatalog.GetQuagmireCastCost(QuagmirePreset);
     public int QuagmireMaintenanceCost => MaeveSpellCatalog.GetQuagmireMaintenanceCost(QuagmirePreset);
@@ -120,10 +184,11 @@ public sealed class CombatEngine
         }
     }
 
-    public int ExtraAttacksCount =>
-        (ActiveTempoStacks * 2) + (HasAccelerando ? 2 : 0) + Math.Max(0, ManualExtraAttacks);
-
-    public int EffectiveDartsPerAction => 1 + ExtraAttacksCount;
+    // Attack Count Breakdown: 100% Full Attacks vs 50% Extra Attacks
+    public int FullAttacksPerAction => 1 + Math.Max(0, ManualFullExtraAttacks);
+    public int HalfExtraAttacksPerAction =>
+        (ActiveTempoStacks * 2) + (HasAccelerando ? 2 : 0) + Math.Max(0, ManualHalfExtraAttacks);
+    public int EffectiveDartsPerAction => FullAttacksPerAction + HalfExtraAttacksPerAction;
 
     public int ExtraThunderDicePerDart
     {
@@ -142,21 +207,31 @@ public sealed class CombatEngine
     public int PreviewExtraDartDice =>
         (SpyFluteBaseDice / 2) + ExtraThunderDicePerDart;
 
-    public int PreviewVolleyTotalDice
-    {
-        get
-        {
-            int darts = EffectiveDartsPerAction;
-            if (darts <= 0) return 0;
-            return PreviewPrimaryDartDice + Math.Max(0, darts - 1) * PreviewExtraDartDice;
-        }
-    }
-
-    public int PreviewGrandSoloThreeTurnDarts => EffectiveDartsPerAction * 3;
-    public int PreviewGrandSoloThreeTurnDice => PreviewVolleyTotalDice * 3;
+    public int PreviewVolleyTotalDice =>
+        (FullAttacksPerAction * PreviewPrimaryDartDice) + (HalfExtraAttacksPerAction * PreviewExtraDartDice);
 
     public double PreviewVolleyAverageDamage => PreviewVolleyTotalDice * 3.5;
     public int PreviewVolleyMaxDamage => PreviewVolleyTotalDice * 6;
+
+    // LIVE DYNAMIC TOTALS FROM REMAINING ROLL SQUARES (Deleting any missed square updates ALL of these instantly!)
+    public int BoardTotalDamage => _rollSquares.Sum(s => s.DamageValue);
+    public int BoardTotalThunder => _rollSquares.Sum(s => s.ThunderDamage);
+    public int BoardTotalCrits => _rollSquares.Count(s => s.IsCriticalHit);
+    public int BoardTotalDice => _rollSquares.Sum(s => s.TotalDiceRolled);
+    public int BoardBestSingleThunder => _rollSquares.Count == 0 ? 0 : _rollSquares.Max(s => s.IsCriticalFail ? 0 : s.ThunderDamage);
+    public int BoardHarmonicSiphonHeal => (QuagmireActive && TargetInsideQuagmire) ? BoardBestSingleThunder / 2 : 0;
+
+    // Grand Solo live banked totals (dynamically computed from remaining banked squares!)
+    public int GrandSoloBankedDamage => _rollSquares.Where(s => s.IsBankedGrandSolo).Sum(s => s.DamageValue);
+    public int GrandSoloBankedDarts => _rollSquares.Count(s => s.IsBankedGrandSolo);
+    public int GrandSoloBankedDice => _rollSquares.Where(s => s.IsBankedGrandSolo).Sum(s => s.TotalDiceRolled);
+    public int GrandSoloBankedCrits => _rollSquares.Count(s => s.IsBankedGrandSolo && s.IsCriticalHit);
+    public int GrandSoloTurn1Damage => _rollSquares.Where(s => s.IsBankedGrandSolo && s.GrandSoloTurnNumber == 1).Sum(s => s.DamageValue);
+    public int GrandSoloTurn2Damage => _rollSquares.Where(s => s.IsBankedGrandSolo && s.GrandSoloTurnNumber == 2).Sum(s => s.DamageValue);
+    public int GrandSoloTurn3Damage => _rollSquares.Where(s => s.IsBankedGrandSolo && s.GrandSoloTurnNumber == 3).Sum(s => s.DamageValue);
+    public int GrandSoloTurn1Count => _rollSquares.Count(s => s.IsBankedGrandSolo && s.GrandSoloTurnNumber == 1);
+    public int GrandSoloTurn2Count => _rollSquares.Count(s => s.IsBankedGrandSolo && s.GrandSoloTurnNumber == 2);
+    public int GrandSoloTurn3Count => _rollSquares.Count(s => s.IsBankedGrandSolo && s.GrandSoloTurnNumber == 3);
 
     public string ManaOverflowStatus => CurrentMana switch
     {
@@ -195,10 +270,10 @@ public sealed class CombatEngine
         ReactionUsed = false;
         DodgeOnlyThisRound = false;
         QuagmireMaintainedThisTurn = false;
-        ManualExtraAttacks = 0;
+        ManualFullExtraAttacks = 0;
+        ManualHalfExtraAttacks = 0;
         SpyFluteAmmo = SpyFluteMaxAmmo;
         HarmonicSiphonUsedThisTurn = false;
-        LastEligibleSiphonHeal = 0;
         TotalSiphonHealedInCombat = 0;
         TotalDamageDealtInCombat = 0;
         LastComposerRoll = null;
@@ -211,12 +286,9 @@ public sealed class CombatEngine
         QuagmireRoundsActive = 0;
         IsGrandSoloActive = false;
         GrandSoloTurnNumber = 0;
-        GrandSoloBankedDamage = 0;
-        GrandSoloBankedDarts = 0;
-        GrandSoloBankedDice = 0;
-        GrandSoloBankedCrits = 0;
         LastDetonatedDamage = 0;
         LastRollBatch = null;
+        LastTurnTransitionBanner = "Turn 1 — Combat ready.";
         _rollSquares.Clear();
         _notes.Clear();
         _buffs.Clear();
@@ -224,6 +296,99 @@ public sealed class CombatEngine
 
         AddLog(LogCategory.Info, $"Combat ready. HP {CurrentHp}/{MaxHp}, Mana {CurrentMana}/{MaxMana}, Spy Flute {SpyFluteAmmo}/{SpyFluteMaxAmmo}.");
     }
+
+    // === ARMOR MITIGATION HELPER ===
+
+    public int ApplyIncomingDamage(int rawDamage, string armorType)
+    {
+        if (rawDamage <= 0) return 0;
+
+        int dr = armorType.ToUpperInvariant() switch
+        {
+            "PR" => EffectivePR,
+            "ER" => EffectiveER,
+            "MR" => EffectiveMR,
+            _ => 0
+        };
+
+        int mitigated = dr > 0
+            ? Math.Max(1, (int)Math.Floor(rawDamage * (100 - dr) / 100.0))
+            : rawDamage;
+
+        CurrentHp = Math.Max(0, CurrentHp - mitigated);
+        AddLog(LogCategory.Warning, $"Incoming {rawDamage} {armorType} dmg (−{dr}% Armor) → took {mitigated} dmg (HP: {CurrentHp}/{MaxHp}).");
+        return mitigated;
+    }
+
+    // === ABILITY SAVING THROWS & CHECKS ===
+
+    public AttackRollSquare RollSavingThrow(AbilityStatKind statKind)
+    {
+        var stat = AbilityStats.First(s => s.Kind == statKind);
+        int bonus = stat.GetSaveBonus(ProficiencyBonus);
+        var (r1, _, chosen) = _dice.RollD20();
+        int total = chosen + bonus;
+        string profTag = stat.SaveProficient ? $" (Mod {FormatSigned(stat.Modifier)} + Prof +{ProficiencyBonus})" : $" (Mod {FormatSigned(stat.Modifier)})";
+        string critText = chosen == 20 ? " · NAT 20 AUTO-PASS!" : chosen == 1 ? " · NAT 1 AUTO-FAIL!" : "";
+
+        var sq = new AttackRollSquare
+        {
+            Index = 1,
+            Title = $"{statKind} Saving Throw",
+            SubtitleTag = stat.SaveProficient ? "Proficient" : "Non-Prof",
+            RollCaption = "SAVE",
+            RollDisplayValue = total.ToString(),
+            DamageValue = 0,
+            ThunderDamage = 0,
+            TotalDiceRolled = 1,
+            IsCriticalHit = chosen == 20,
+            IsCriticalFail = chosen == 1,
+            IsBankedGrandSolo = false,
+            GrandSoloTurnNumber = 0,
+            ShowPowerPill = false,
+            DetailLine = $"d20 [{r1}] {FormatSigned(bonus)} = {total}{profTag}{critText}"
+        };
+
+        _rollSquares.Insert(0, sq);
+        AddLog(chosen == 20 ? LogCategory.Crit : chosen == 1 ? LogCategory.Warning : LogCategory.Info,
+            $"{statKind} Save: d20 [{r1}] {FormatSigned(bonus)} = {total}{profTag}{critText}");
+        return sq;
+    }
+
+    public AttackRollSquare RollAbilityCheck(AbilityStatKind statKind)
+    {
+        var stat = AbilityStats.First(s => s.Kind == statKind);
+        bool strDisadv = statKind == AbilityStatKind.STR && (HasFlautaBuffActive || QuagmireActive);
+        var (r1, r2, chosen) = _dice.RollD20(disadvantage: strDisadv);
+        int total = chosen + stat.Modifier;
+        string rollText = strDisadv && r2.HasValue
+            ? $"Disadv [{r1},{r2.Value}] → {chosen} {FormatSigned(stat.Modifier)} = {total}"
+            : $"d20 [{r1}] {FormatSigned(stat.Modifier)} = {total}";
+
+        var sq = new AttackRollSquare
+        {
+            Index = 1,
+            Title = $"{statKind} Check",
+            SubtitleTag = strDisadv ? "Disadvantage (Buff/Zone)" : "Ability Check",
+            RollCaption = "CHECK",
+            RollDisplayValue = total.ToString(),
+            DamageValue = 0,
+            ThunderDamage = 0,
+            TotalDiceRolled = 1,
+            IsCriticalHit = chosen == 20,
+            IsCriticalFail = chosen == 1,
+            IsBankedGrandSolo = false,
+            GrandSoloTurnNumber = 0,
+            ShowPowerPill = false,
+            DetailLine = rollText
+        };
+
+        _rollSquares.Insert(0, sq);
+        AddLog(LogCategory.Info, $"{statKind} Check: {rollText}");
+        return sq;
+    }
+
+    private static string FormatSigned(int val) => val >= 0 ? $"+{val}" : val.ToString();
 
     // === NOTE BANK OPERATIONS ===
 
@@ -237,7 +402,7 @@ public sealed class CombatEngine
         if (added)
             AddLog(LogCategory.Note, $"Composer's Ear rolled {roll} → +1 {note} ({_notes.Count}/{MaxBankedNotes}).");
         else
-            AddLog(LogCategory.Warning, $"Composer's Ear rolled {roll} ({note}), but 5-Note bank is FULL! Click a note slot to discard.");
+            AddLog(LogCategory.Warning, $"Composer's Ear rolled {roll} ({note}), but 5-Note bank is FULL! Click a slot to discard.");
 
         return (roll, note, added);
     }
@@ -246,14 +411,11 @@ public sealed class CombatEngine
     {
         if (_notes.Count >= MaxBankedNotes)
         {
-            if (!silentLog)
-                AddLog(LogCategory.Warning, $"5/5 Notes cap reached — discard a note first.");
+            if (!silentLog) AddLog(LogCategory.Warning, "5/5 Notes cap reached — discard a note first.");
             return false;
         }
-
         _notes.Add(new BankedNote(type, source));
-        if (!silentLog)
-            AddLog(LogCategory.Note, $"+1 {type} banked ({source}) [{_notes.Count}/{MaxBankedNotes}].");
+        if (!silentLog) AddLog(LogCategory.Note, $"+1 {type} banked ({source}) [{_notes.Count}/{MaxBankedNotes}].");
         return true;
     }
 
@@ -315,29 +477,24 @@ public sealed class CombatEngine
         }
     }
 
-    // === RESOURCE SPENDING (MANA OR FORCE OF WILL HP) ===
-
     private string SpendResource(int cost, bool allowForceOfWill = true)
     {
         if (cost <= 0) return "0M";
-
         if (UseHpForMana && allowForceOfWill)
         {
             CurrentHp = Math.Max(0, CurrentHp - cost);
             return $"{cost} HP (Force of Will)";
         }
-
         CurrentMana -= cost;
-        if (CurrentMana <= 0)
-            AddLog(LogCategory.Warning, ManaOverflowStatus);
+        if (CurrentMana <= 0) AddLog(LogCategory.Warning, ManaOverflowStatus);
         return $"{cost} Mana";
     }
 
-    // === VISUAL BUFF FLAUTA & ZONE CONTROLS ===
+    // === BUFF FLAUTA & ZONE CONTROLS ===
 
     public bool CastBuffFlauta(NoteType noteType, bool requireNoteAndMana = true)
     {
-        string paid = "Visual Stack";
+        string paid = "Visual +1";
         if (requireNoteAndMana)
         {
             int b = noteType == NoteType.Bass ? 1 : 0;
@@ -345,41 +502,29 @@ public sealed class CombatEngine
             int tr = noteType == NoteType.Treble ? 1 : 0;
             if (!ConsumeNotes(b, t, tr))
             {
-                AddLog(LogCategory.Warning, $"Need 1 {noteType} Note banked to cast Buff Flauta ({noteType}) — or use the visual '+' stack button.");
+                AddLog(LogCategory.Warning, $"Need 1 {noteType} Note banked to Cast Buff Flauta ({noteType}) — or click '+' to add visually.");
                 return false;
             }
-
             paid = $"1 {noteType} + {SpendResource(MaeveSpellCatalog.BuffFlautaManaCost)}";
             BonusActionUsed = true;
             DodgeOnlyThisRound = true;
         }
 
-        ActiveBuffKind kind;
-        string name;
-        string summary;
-        int stackNum;
-
-        switch (noteType)
+        ActiveBuffKind kind = noteType switch
         {
-            case NoteType.Treble:
-                kind = ActiveBuffKind.FlautaTreble;
-                stackNum = ActiveTrebleStacks + 1;
-                name = $"Buff Flauta · Treble #{stackNum}";
-                summary = "+4d6 Thunder damage per dart";
-                break;
-            case NoteType.Tempo:
-                kind = ActiveBuffKind.FlautaTempo;
-                stackNum = ActiveTempoStacks + 1;
-                name = $"Buff Flauta · Tempo #{stackNum}";
-                summary = "+2 Extra Attacks (50% base dice)";
-                break;
-            default:
-                kind = ActiveBuffKind.FlautaBass;
-                stackNum = ActiveBassStacks + 1;
-                name = $"Buff Flauta · Bass #{stackNum}";
-                summary = "Applies Stunned (Lvl 5 Status Effect)";
-                break;
-        }
+            NoteType.Treble => ActiveBuffKind.FlautaTreble,
+            NoteType.Tempo => ActiveBuffKind.FlautaTempo,
+            _ => ActiveBuffKind.FlautaBass
+        };
+
+        int nextStackNum = _buffs.Where(b => b.Kind == kind).Select(b => b.StackNumber).DefaultIfEmpty(0).Max() + 1;
+        string name = $"Buff Flauta · {noteType} #{nextStackNum}";
+        string summary = noteType switch
+        {
+            NoteType.Treble => "+4d6 Thunder damage per dart",
+            NoteType.Tempo => "+2 Extra Attacks (50% base dice)",
+            _ => "Applies Stunned (Lvl 5 Status Effect)"
+        };
 
         _buffs.Add(new ActiveBuff
         {
@@ -389,10 +534,10 @@ public sealed class CombatEngine
             EffectSummary = summary,
             RemainingRounds = MaeveSpellCatalog.BuffFlautaDurationRounds,
             JustCastThisTurn = true,
-            StackNumber = stackNum
+            StackNumber = nextStackNum
         });
 
-        AddLog(LogCategory.Spell, $"Added {name} ({paid}, 4 rds). Volley: {EffectiveDartsPerAction} attack(s), {PreviewVolleyTotalDice}d6.");
+        AddLog(LogCategory.Spell, $"Added {name} ({paid}, 4 turns). Attacks/turn: {FullAttacksPerAction} Full + {HalfExtraAttacksPerAction} (50% Extra).");
         return true;
     }
 
@@ -404,19 +549,22 @@ public sealed class CombatEngine
             NoteType.Tempo => ActiveBuffKind.FlautaTempo,
             _ => ActiveBuffKind.FlautaBass
         };
-
         int idx = _buffs.FindLastIndex(b => b.Kind == kind);
         if (idx < 0) return false;
         var removed = _buffs[idx];
         _buffs.RemoveAt(idx);
-        AddLog(LogCategory.Info, $"Removed {removed.Name}. Volley now: {EffectiveDartsPerAction} attack(s), {PreviewVolleyTotalDice}d6.");
+        AddLog(LogCategory.Info, $"Removed {removed.Name}.");
         return true;
     }
 
-    public void AdjustManualExtraAttacks(int delta)
+    public void AdjustManualFullExtraAttacks(int delta)
     {
-        ManualExtraAttacks = Math.Clamp(ManualExtraAttacks + delta, 0, 20);
-        AddLog(LogCategory.Info, $"Bonus Extra Attacks: +{ManualExtraAttacks} (Total attacks/action: {EffectiveDartsPerAction}).");
+        ManualFullExtraAttacks = Math.Clamp(ManualFullExtraAttacks + delta, 0, 15);
+    }
+
+    public void AdjustManualHalfExtraAttacks(int delta)
+    {
+        ManualHalfExtraAttacks = Math.Clamp(ManualHalfExtraAttacks + delta, 0, 20);
     }
 
     public bool CastResonantQuagmire(bool spendCost = true)
@@ -442,7 +590,7 @@ public sealed class CombatEngine
             JustCastThisTurn = true
         });
 
-        AddLog(LogCategory.Spell, $"Resonant Quagmire ON ({paid})! Dodge +{EffectiveDodgeBonus}, Speed {EffectiveSpeed} ft, +2d6⚡ & 50% Siphon.");
+        AddLog(LogCategory.Spell, $"Resonant Quagmire ON ({paid})! Dodge +{EffectiveDodgeBonus}, Speed {EffectiveSpeed} ft.");
         return true;
     }
 
@@ -453,13 +601,11 @@ public sealed class CombatEngine
             AddLog(LogCategory.Warning, "Resonant Quagmire is OFF — activate it first.");
             return false;
         }
-
         string paid = SpendResource(QuagmireMaintenanceCost);
         QuagmireMaintainedThisTurn = true;
         DodgeOnlyThisRound = true;
         var q = _buffs.FirstOrDefault(b => b.Kind == ActiveBuffKind.Quagmire);
         if (q != null && q.RemainingRounds < 2) q.RemainingRounds = 2;
-
         AddLog(LogCategory.Spell, $"Maintained Resonant Quagmire ({paid}) — Round {QuagmireRoundsActive}.");
         return true;
     }
@@ -489,8 +635,8 @@ public sealed class CombatEngine
             ActiveBuffKind.SharpNote => new ActiveBuff { Kind = kind, Name = "Sharp Note", Category = "Symphony", EffectSummary = "Next attack: +1d6⚡ & no Counterattack", RemainingRounds = 1 },
             ActiveBuffKind.FlashStep => new ActiveBuff { Kind = kind, Name = "Flash Step", Category = "Symphony", EffectSummary = "Next attack: +2 to hit", RemainingRounds = 1 },
             ActiveBuffKind.QuickStep => new ActiveBuff { Kind = kind, Name = "Quick Step", Category = "Symphony", EffectSummary = "+10 ft movement & +1 Dodge (1 rd)", RemainingRounds = 1 },
-            ActiveBuffKind.Accelerando => new ActiveBuff { Kind = kind, Name = "Accelerando", Category = "Symphony", EffectSummary = "+2 Extra Attacks (40%) & +15 ft speed", RemainingRounds = 1 },
-            ActiveBuffKind.TheFortress => new ActiveBuff { Kind = kind, Name = "The Fortress", Category = "Symphony", EffectSummary = "+30% DR · Immune Prone/push", RemainingRounds = 2 },
+            ActiveBuffKind.Accelerando => new ActiveBuff { Kind = kind, Name = "Accelerando", Category = "Symphony", EffectSummary = "+2 Extra Attacks (40–50%) & +15 ft speed", RemainingRounds = 1 },
+            ActiveBuffKind.TheFortress => new ActiveBuff { Kind = kind, Name = "The Fortress", Category = "Symphony", EffectSummary = "+30% universal DR (max 75%) · Immune Prone/push", RemainingRounds = 2 },
             _ => new ActiveBuff { Kind = kind, Name = kind.ToString(), Category = "Symphony", EffectSummary = "Active effect", RemainingRounds = 1 }
         };
 
@@ -498,52 +644,70 @@ public sealed class CombatEngine
         AddLog(LogCategory.Spell, $"Activated {buff.Name}: {buff.EffectSummary}.");
     }
 
-    public bool ReloadSpyFlute(bool spendMana = true)
+    public bool ReloadSpyFlute(bool spendManaAndBonus = true)
     {
-        string paid = spendMana ? SpendResource(SpyFluteReloadMana) : "Free";
+        if (spendManaAndBonus && BonusActionUsed)
+        {
+            AddLog(LogCategory.Warning, "Cannot Reload Spy Flute — Bonus Action is already spent this turn! (Advance turn or click the Bonus pill to override.)");
+            return false;
+        }
+
+        string paid = spendManaAndBonus ? SpendResource(SpyFluteReloadMana) : "Free";
         SpyFluteAmmo = SpyFluteMaxAmmo;
-        if (spendMana) BonusActionUsed = true;
-        AddLog(LogCategory.Info, $"Reloaded Spy Flute ({paid}) → {SpyFluteAmmo}/{SpyFluteMaxAmmo} darts.");
+        if (spendManaAndBonus) BonusActionUsed = true;
+        AddLog(LogCategory.Info, $"Reloaded Spy Flute (Bonus Action · {paid}) → {SpyFluteAmmo}/{SpyFluteMaxAmmo} darts.");
         return true;
     }
 
-    // === FLEXIBLE ABILITY & MULTI-ATTACK ROLLER (PRODUCES ATTACK ROLL SQUARES) ===
+    // === ATTACK & SPELL ROLLING (REAL AMMO COUNTING, 50% TAGS, 3-TURN GRAND SOLO COLORS!) ===
 
-    public RollBatchSummary? RollCustomAbility(
+    public List<AttackRollSquare>? RollCustomAbility(
         CustomAbility ability,
-        int? overrideAttackCount = null,
-        bool ignoreAmmo = false,
-        bool isGrandSoloMultiTurnBarrage = false)
+        int? overrideFullCount = null,
+        int? overrideHalfCount = null,
+        bool appendToBoard = false)
     {
-        int attackCount;
-        if (overrideAttackCount.HasValue)
+        int fullCount;
+        int halfCount;
+
+        if (overrideFullCount.HasValue || overrideHalfCount.HasValue)
         {
-            attackCount = Math.Clamp(overrideAttackCount.Value, 1, 30);
+            fullCount = Math.Clamp(overrideFullCount ?? 0, 0, 20);
+            halfCount = Math.Clamp(overrideHalfCount ?? 0, 0, 25);
+            if (fullCount + halfCount == 0) fullCount = 1;
         }
         else if (ability.ScalesWithFlautaBuffs)
         {
-            attackCount = EffectiveDartsPerAction;
+            fullCount = FullAttacksPerAction;
+            halfCount = HalfExtraAttacksPerAction;
         }
         else
         {
-            attackCount = 1;
+            fullCount = 1;
+            halfCount = 0;
         }
 
-        if (ability.UsesSpyFluteAmmo && !ignoreAmmo && !isGrandSoloMultiTurnBarrage)
+        int requestedTotal = fullCount + halfCount;
+
+        // Real Spy Flute ammo counting! Never silently bypasses ammo!
+        if (ability.UsesSpyFluteAmmo)
         {
             if (SpyFluteAmmo <= 0)
             {
-                AddLog(LogCategory.Warning, $"Spy Flute is empty (0/{SpyFluteMaxAmmo})! Reload first or use multi-turn barrage.");
+                AddLog(LogCategory.Warning, $"Spy Flute is EMPTY (0/{SpyFluteMaxAmmo})! Spend your Bonus Action + 1 Mana to Reload first.");
                 return null;
             }
-            if (attackCount > SpyFluteAmmo)
+            if (requestedTotal > SpyFluteAmmo)
             {
-                AddLog(LogCategory.Warning, $"Only {SpyFluteAmmo} dart(s) in Spy Flute — firing {SpyFluteAmmo} instead of {attackCount}.");
-                attackCount = SpyFluteAmmo;
+                AddLog(LogCategory.Warning, $"Only {SpyFluteAmmo} dart(s) loaded in Spy Flute (needed {requestedTotal}) — firing {SpyFluteAmmo} dart(s). Reload with Bonus Action!");
+                int keepFull = Math.Min(fullCount, SpyFluteAmmo);
+                int keepHalf = Math.Max(0, SpyFluteAmmo - keepFull);
+                fullCount = keepFull;
+                halfCount = keepHalf;
+                requestedTotal = fullCount + halfCount;
             }
         }
 
-        // Spend mana if the ability has a mana cost
         if (ability.ManaCost > 0)
         {
             string paid = SpendResource(ability.ManaCost);
@@ -555,31 +719,36 @@ public sealed class CombatEngine
             ? DiceExpressionParser.ScaleDiceCount(baseExpr, 0.5)
             : baseExpr;
 
-        bool treatAsGrandSolo = IsGrandSoloActive || isGrandSoloMultiTurnBarrage;
-        bool hasAdv = treatAsGrandSolo || ForceAttackAdvantage;
-        int critMin = treatAsGrandSolo
+        bool hasAdv = IsGrandSoloActive || ForceAttackAdvantage;
+        int critMin = IsGrandSoloActive
             ? Math.Min(18, ability.CritMinRoll)
             : Math.Clamp(ability.CritMinRoll, 2, 20);
 
         int trebleDice = ability.ScalesWithFlautaBuffs ? ActiveTrebleStacks * 4 : 0;
         int flashBonus = HasFlashStep ? 2 : 0;
-        int dartsPerTurn = Math.Max(1, EffectiveDartsPerAction);
         bool baseIsThunder = ability.DamageType.Contains("Thunder", StringComparison.OrdinalIgnoreCase);
 
-        var squares = new List<AttackRollSquare>(attackCount);
-
-        for (int i = 0; i < attackCount; i++)
+        // During Grand Solo, always APPEND across Turns 1, 2, and 3 so Maeve sees all 3 color-coded turns together!
+        bool shouldAppend = appendToBoard || IsGrandSoloActive;
+        if (!shouldAppend)
         {
-            bool isPrimary = !isGrandSoloMultiTurnBarrage
-                ? (i == 0)
-                : (i % dartsPerTurn == 0);
-            bool isExtra = !isPrimary;
+            _rollSquares.Clear();
+        }
 
+        int existingOnTurn = IsGrandSoloActive
+            ? _rollSquares.Count(s => s.IsBankedGrandSolo && s.GrandSoloTurnNumber == GrandSoloTurnNumber)
+            : _rollSquares.Count;
+
+        var createdSquares = new List<AttackRollSquare>(requestedTotal);
+
+        for (int i = 0; i < requestedTotal; i++)
+        {
+            bool isHalfExtra = i >= fullCount;
             int sharpDice = (i == 0 && ability.ScalesWithFlautaBuffs && HasSharpNote) ? 1 : 0;
             bool hasThunder = baseIsThunder || (trebleDice + sharpDice) > 0;
             int quagmireDice = (ability.ScalesWithFlautaBuffs && QuagmireActive && TargetInsideQuagmire && hasThunder) ? 2 : 0;
 
-            var chosenExpr = isExtra ? halfBaseExpr : baseExpr;
+            var chosenExpr = isHalfExtra ? halfBaseExpr : baseExpr;
 
             string rollCaption;
             string rollDisplayValue;
@@ -607,7 +776,7 @@ public sealed class CombatEngine
             {
                 rollCaption = $"SAVE {ability.SaveAbility}";
                 rollDisplayValue = $"DC {ability.SaveDc}";
-                d20Detail = $"CON/DEX Save DC {ability.SaveDc}";
+                d20Detail = $"Target {ability.SaveAbility} Save DC {ability.SaveDc}";
             }
             else
             {
@@ -647,31 +816,16 @@ public sealed class CombatEngine
             int totalThunder = isCritFail ? 0 : (baseIsThunder ? baseDmg : 0) + thunderBonusDmg;
             int totalDice = baseDiceRolled + thunderBonusDice;
 
-            string title;
-            string subtitleTag;
-            if (isGrandSoloMultiTurnBarrage)
-            {
-                int soloTurn = (i / dartsPerTurn) + 1;
-                int turnShot = (i % dartsPerTurn) + 1;
-                title = $"Solo T{soloTurn} · #{turnShot}";
-                subtitleTag = $"{totalDice}d6 · {(isPrimary ? "Primary" : "Extra 50%")}";
-            }
-            else if (attackCount > 1)
-            {
-                title = $"{ability.Name} #{i + 1}";
-                subtitleTag = $"{totalDice}d6 · {(isPrimary ? "Primary" : "Extra 50%")}";
-            }
-            else
-            {
-                title = ability.Name;
-                subtitleTag = totalDice > 0 ? $"{totalDice} dice · {ability.DamageType}" : ability.DamageType;
-            }
+            int shotNum = existingOnTurn + i + 1;
+            string title = IsGrandSoloActive
+                ? $"{ability.Name} #{shotNum}"
+                : (requestedTotal > 1 ? $"{ability.Name} #{i + 1}" : ability.Name);
 
-            squares.Add(new AttackRollSquare
+            createdSquares.Add(new AttackRollSquare
             {
-                Index = i + 1,
+                Index = shotNum,
                 Title = title,
-                SubtitleTag = subtitleTag,
+                SubtitleTag = totalDice > 0 ? $"{totalDice}d6" : ability.DamageType,
                 RollCaption = rollCaption,
                 RollDisplayValue = rollDisplayValue,
                 DamageValue = totalDmg,
@@ -680,28 +834,23 @@ public sealed class CombatEngine
                 IsCriticalHit = isCrit,
                 IsCriticalFail = isCritFail,
                 IsBankedGrandSolo = IsGrandSoloActive,
+                GrandSoloTurnNumber = IsGrandSoloActive ? GrandSoloTurnNumber : 0,
+                IsHalfDamageExtra = isHalfExtra,
+                ShowPowerPill = ability.ScalesWithFlautaBuffs || requestedTotal > 1,
                 DetailLine = dmgDetail
             });
         }
 
-        // Consume one-shot buffs if applicable
+        // Consume one-shot buffs
         if (ability.ScalesWithFlautaBuffs)
         {
             if (HasSharpNote) _buffs.RemoveAll(b => b.Kind == ActiveBuffKind.SharpNote);
             if (HasFlashStep) _buffs.RemoveAll(b => b.Kind == ActiveBuffKind.FlashStep);
         }
 
-        if (ability.UsesSpyFluteAmmo && !ignoreAmmo)
+        if (ability.UsesSpyFluteAmmo)
         {
-            if (isGrandSoloMultiTurnBarrage)
-            {
-                // 3-turn Grand Solo reloads to 8 before each 5-dart turn -> leaves max(0, 8 - dartsPerTurn)
-                SpyFluteAmmo = Math.Max(0, SpyFluteMaxAmmo - dartsPerTurn);
-            }
-            else
-            {
-                SpyFluteAmmo = Math.Max(0, SpyFluteAmmo - attackCount);
-            }
+            SpyFluteAmmo = Math.Max(0, SpyFluteAmmo - requestedTotal);
         }
 
         if (ability.ActionType.Equals("Bonus Action", StringComparison.OrdinalIgnoreCase))
@@ -711,56 +860,51 @@ public sealed class CombatEngine
         else if (!ability.ActionType.Equals("Free", StringComparison.OrdinalIgnoreCase))
             ActionUsed = true;
 
-        var batch = new RollBatchSummary
+        _rollSquares.AddRange(createdSquares);
+        LastRollBatch = new RollBatchSummary
         {
-            SourceName = isGrandSoloMultiTurnBarrage ? $"Grand Solo ({attackCount}× {ability.Name})" : ability.Name,
-            Squares = squares,
-            TargetInsideQuagmire = QuagmireActive && TargetInsideQuagmire,
-            IsGrandSoloBanked = IsGrandSoloActive
+            SourceName = IsGrandSoloActive ? $"Grand Solo (T1–T{GrandSoloTurnNumber})" : ability.Name,
+            TargetInsideQuagmire = QuagmireActive && TargetInsideQuagmire
         };
 
-        LastRollBatch = batch;
-        _rollSquares.Clear();
-        _rollSquares.AddRange(squares);
+        int addedDmg = createdSquares.Sum(s => s.DamageValue);
+        int addedThunder = createdSquares.Sum(s => s.ThunderDamage);
+        int addedCrits = createdSquares.Count(s => s.IsCriticalHit);
+        int addedDice = createdSquares.Sum(s => s.TotalDiceRolled);
 
-        if (batch.TotalDamage > 0) DealtDamageThisTurn = true;
+        if (addedDmg > 0) DealtDamageThisTurn = true;
+        if (!IsGrandSoloActive) TotalDamageDealtInCombat += addedDmg;
 
-        if (IsGrandSoloActive)
-        {
-            GrandSoloBankedDamage += batch.TotalDamage;
-            GrandSoloBankedDarts += batch.AttackCount;
-            GrandSoloBankedDice += batch.TotalDice;
-            GrandSoloBankedCrits += batch.CritsCount;
-        }
-        else
-        {
-            TotalDamageDealtInCombat += batch.TotalDamage;
-        }
+        string critTag = addedCrits > 0 ? $" · {addedCrits} CRIT!" : "";
+        string bankTag = IsGrandSoloActive ? $" [SOLO T{GrandSoloTurnNumber} BANKED → {GrandSoloBankedDamage} total]" : "";
+        string ammoTag = ability.UsesSpyFluteAmmo ? $" · Ammo: {SpyFluteAmmo}/{SpyFluteMaxAmmo}" : "";
 
-        if (batch.HarmonicSiphonHeal > LastEligibleSiphonHeal && !HarmonicSiphonUsedThisTurn)
-        {
-            LastEligibleSiphonHeal = batch.HarmonicSiphonHeal;
-        }
-
-        string critTag = batch.CritsCount > 0 ? $" · {batch.CritsCount} CRIT!" : "";
-        string bankTag = IsGrandSoloActive ? $" [BANKED → {GrandSoloBankedDamage}]" : "";
         AddLog(
-            batch.CritsCount > 0 ? LogCategory.Crit : LogCategory.Attack,
-            $"Rolled {batch.SourceName}: {batch.AttackCount} atk ({batch.TotalDice} dice) → {batch.TotalDamage} DMG ({batch.TotalThunder}⚡){critTag}{bankTag}.");
+            addedCrits > 0 ? LogCategory.Crit : LogCategory.Attack,
+            $"Rolled {ability.Name}: {fullCount} Full + {halfCount} (50%) = {requestedTotal} atk ({addedDice} dice) → {addedDmg} DMG ({addedThunder}⚡){critTag}{bankTag}{ammoTag}.");
 
-        if (batch.HarmonicSiphonHeal > 0 && !HarmonicSiphonUsedThisTurn)
-        {
-            AddLog(LogCategory.Heal, $"Harmonic Siphon ready: best hit dealt {batch.BestSingleThunder}⚡ → heal +{batch.HarmonicSiphonHeal} HP!");
-        }
-
-        return batch;
+        return createdSquares;
     }
 
+    /// <summary>
+    /// Removes a missed (or unwanted) attack square and dynamically subtracts its damage
+    /// from Board Totals, Harmonic Siphon, Combat Total, and Grand Solo Banked Damage!
+    /// </summary>
     public bool RemoveRollSquareById(Guid id)
     {
         int idx = _rollSquares.FindIndex(s => s.Id == id);
         if (idx < 0) return false;
+        var removed = _rollSquares[idx];
         _rollSquares.RemoveAt(idx);
+
+        if (!removed.IsBankedGrandSolo && removed.DamageValue > 0)
+        {
+            TotalDamageDealtInCombat = Math.Max(0, TotalDamageDealtInCombat - removed.DamageValue);
+        }
+
+        AddLog(LogCategory.Info,
+            $"Removed missed roll '{removed.Title}' (−{removed.DamageValue} DMG). Board Total is now {BoardTotalDamage} DMG" +
+            (IsGrandSoloActive ? $" (Banked: {GrandSoloBankedDamage})." : "."));
         return true;
     }
 
@@ -770,7 +914,7 @@ public sealed class CombatEngine
         LastRollBatch = null;
     }
 
-    // === BATTLE SYMPHONY CASTING (ALL 25 SPELLS) ===
+    // === BATTLE SYMPHONY SPELLS (ALL 25, INCLUDING GRAND SOLO!) ===
 
     public bool CastSymphonySpell(SymphonySpell spell)
     {
@@ -794,11 +938,12 @@ public sealed class CombatEngine
             BonusActionUsed = true;
 
         string rollText = string.Empty;
+        int dur = Math.Max(1, spell.BuffDurationRounds);
 
         switch (spell.Mechanic)
         {
             case SymphonySpellMechanic.GrandSolo:
-                StartGrandSolo($"5 Tempo · {paid}");
+                StartGrandSolo($"{spell.NoteCostSummary} · {paid}");
                 return true;
 
             case SymphonySpellMechanic.Discord:
@@ -807,75 +952,100 @@ public sealed class CombatEngine
                     ? _dice.RollDice(2, 6).Total
                     : (d20 is >= 16 and <= 19 ? _dice.RollDice(4, 6).Total : 0);
                 rollText = $" → {BattleSymphonyCatalog.DescribeDiscordRoll(d20, discordDmg)}";
-                PushSingleSpellSquare("Discord Surge", "1d20 Table", "SURGE", d20.ToString(), discordDmg, discordDmg, d20 == 1 ? 2 : (discordDmg > 0 ? 4 : 0), d20 == 20, d20 == 1, rollText.TrimStart(' ', '→', ' '));
+                PushSpellSquare(spell.Name, "1d20", "SURGE", d20.ToString(), discordDmg, discordDmg, d20 == 1 ? 2 : (discordDmg > 0 ? 4 : 0), d20 == 20, d20 == 1, rollText.TrimStart(' ', '→', ' '));
                 break;
 
             case SymphonySpellMechanic.Rewind:
-                var healRoll = _dice.RollDice(5, 6);
+            {
+                var expr = DiceExpressionParser.Parse(string.IsNullOrWhiteSpace(spell.RollFormula) ? "5d6" : spell.RollFormula);
+                var healRoll = DiceExpressionParser.Roll(_dice, expr, false, CriticalRule.FractureMaxDice);
                 int beforeHp = CurrentHp;
                 CurrentHp = Math.Min(MaxHp, CurrentHp + healRoll.Total);
-                rollText = $" → Healed {healRoll.Detail} (+{CurrentHp - beforeHp} HP → {CurrentHp}/{MaxHp})!";
-                PushSingleSpellSquare("Rewind (Heal)", "5d6 HP", "HEAL", $"+{healRoll.Total}", healRoll.Total, 0, 5, false, false, healRoll.Detail);
+                rollText = $" → Healed {healRoll.Total} ({healRoll.Breakdown}) (+{CurrentHp - beforeHp} HP → {CurrentHp}/{MaxHp})!";
+                PushSpellSquare($"{spell.Name} (Heal)", expr.NormalizedFormula, "HEAL", $"+{healRoll.Total}", 0, 0, healRoll.DiceCount, false, false, healRoll.Breakdown);
                 break;
+            }
 
             case SymphonySpellMechanic.QuickStep:
-                AddOrRefreshBuff(ActiveBuffKind.QuickStep, "Quick Step", "Symphony", "+10 ft movement, +1 Dodge (1 rd)", 1);
+                AddOrRefreshBuff(ActiveBuffKind.QuickStep, spell.Name, "Symphony", spell.Effect, dur);
                 break;
             case SymphonySpellMechanic.SharpNote:
-                AddOrRefreshBuff(ActiveBuffKind.SharpNote, "Sharp Note", "Symphony", "Next attack: +1d6⚡ & no Counterattack", 1);
+                AddOrRefreshBuff(ActiveBuffKind.SharpNote, spell.Name, "Symphony", spell.Effect, dur);
                 break;
             case SymphonySpellMechanic.ResonanceShield:
-                AddOrRefreshBuff(ActiveBuffKind.ResonanceShield, "Resonance Shield", "Symphony", "Next Block +3 & 1d4⚡ backlash", 1);
+                AddOrRefreshBuff(ActiveBuffKind.ResonanceShield, spell.Name, "Symphony", spell.Effect, dur);
                 break;
             case SymphonySpellMechanic.FlashStep:
-                AddOrRefreshBuff(ActiveBuffKind.FlashStep, "Flash Step", "Symphony", "Teleport 15 ft · Next attack +2 hit", 1);
+                AddOrRefreshBuff(ActiveBuffKind.FlashStep, spell.Name, "Symphony", spell.Effect, dur);
                 break;
             case SymphonySpellMechanic.SolidSound:
-                AddOrRefreshBuff(ActiveBuffKind.SolidSound, "Solid Sound Barrier", "Symphony", "15×10 ft sonic wall (3 rds)", 3);
+                AddOrRefreshBuff(ActiveBuffKind.SolidSound, spell.Name, "Symphony", spell.Effect, dur);
                 break;
             case SymphonySpellMechanic.Accelerando:
-                AddOrRefreshBuff(ActiveBuffKind.Accelerando, "Accelerando", "Symphony", "+2 Extra Attacks (40%) & +15 ft speed", 1);
+                AddOrRefreshBuff(ActiveBuffKind.Accelerando, spell.Name, "Symphony", spell.Effect, dur);
                 break;
             case SymphonySpellMechanic.GravityWell:
-                AddOrRefreshBuff(ActiveBuffKind.GravityWell, "Gravity Well", "Symphony", "15-ft zone · Half speed, no Reactions, proj -2d6", 2);
+                AddOrRefreshBuff(ActiveBuffKind.GravityWell, spell.Name, "Symphony", spell.Effect, dur);
                 break;
             case SymphonySpellMechanic.Implosion:
-                var impRoll = _dice.RollDice(3, 6);
-                rollText = $" → {impRoll.Detail} Thunder (+1d6 splash 2 rds).";
-                AddOrRefreshBuff(ActiveBuffKind.Implosion, "Implosion Mark", "Symphony", "5-ft creatures take 1d6⚡ on hit (2 rds)", 2);
-                PushSingleSpellSquare("Implosion", "3d6 Thunder", "SPELL", "HIT", impRoll.Total, impRoll.Total, 3, false, false, impRoll.Detail);
+            {
+                var expr = DiceExpressionParser.Parse(string.IsNullOrWhiteSpace(spell.RollFormula) ? "3d6" : spell.RollFormula);
+                var impRoll = DiceExpressionParser.Roll(_dice, expr, false, CriticalRule.FractureMaxDice);
+                bool isTh = spell.RollDamageType.Contains("Thunder", StringComparison.OrdinalIgnoreCase);
+                if (!IsGrandSoloActive) TotalDamageDealtInCombat += impRoll.Total;
+                DealtDamageThisTurn = true;
+                rollText = $" → {impRoll.Total} ({impRoll.Breakdown}) {spell.RollDamageType} ({dur} rds).";
+                AddOrRefreshBuff(ActiveBuffKind.Implosion, $"{spell.Name} Mark", "Symphony", spell.Effect, dur);
+                PushSpellSquare(spell.Name, expr.NormalizedFormula, "SPELL", "HIT", impRoll.Total, isTh ? impRoll.Total : 0, impRoll.DiceCount, false, false, impRoll.Breakdown);
                 break;
+            }
             case SymphonySpellMechanic.TheFortress:
-                AddOrRefreshBuff(ActiveBuffKind.TheFortress, "The Fortress", "Symphony", "+30% universal DR · Immune Prone/push", 2);
+                AddOrRefreshBuff(ActiveBuffKind.TheFortress, spell.Name, "Symphony", spell.Effect, dur);
                 break;
             case SymphonySpellMechanic.BorrowedTime:
-                AddOrRefreshBuff(ActiveBuffKind.BorrowedTime, "Borrowed Time", "Symphony", "+1 extra turn, then phased out", 1);
+                AddOrRefreshBuff(ActiveBuffKind.BorrowedTime, spell.Name, "Symphony", spell.Effect, dur);
                 break;
             case SymphonySpellMechanic.Singularity:
-                var singRoll = _dice.RollDice(10, 10);
-                AddOrRefreshBuff(ActiveBuffKind.Singularity, "Singularity Vortex", "Symphony", "40 ft STR DC 18 pull · <10 ft 10d10 Force", 2);
-                rollText = $" → Center crush 10d10 Force: {singRoll.Total}.";
-                PushSingleSpellSquare("Singularity", "10d10 Force", "STR SAVE", "DC 18", singRoll.Total, 0, 10, false, false, singRoll.Detail);
+            {
+                var expr = DiceExpressionParser.Parse(string.IsNullOrWhiteSpace(spell.RollFormula) ? "10d10" : spell.RollFormula);
+                var singRoll = DiceExpressionParser.Roll(_dice, expr, false, CriticalRule.FractureMaxDice);
+                AddOrRefreshBuff(ActiveBuffKind.Singularity, spell.Name, "Symphony", spell.Effect, dur);
+                rollText = $" → {expr.NormalizedFormula} {spell.RollDamageType}: {singRoll.Total}.";
+                PushSpellSquare(spell.Name, expr.NormalizedFormula, "STR SAVE", "DC 18", singRoll.Total, 0, singRoll.DiceCount, false, false, singRoll.Breakdown);
                 break;
+            }
             case SymphonySpellMechanic.WorldsEndChord:
-                var thunderR = _dice.RollDice(6, 10);
-                var forceR = _dice.RollDice(6, 10);
-                int total = thunderR.Total + forceR.Total;
-                TotalDamageDealtInCombat += total;
+            {
+                var expr = DiceExpressionParser.Parse(string.IsNullOrWhiteSpace(spell.RollFormula) ? "6d10+6d10" : spell.RollFormula);
+                var r = DiceExpressionParser.Roll(_dice, expr, false, CriticalRule.FractureMaxDice);
+                if (!IsGrandSoloActive) TotalDamageDealtInCombat += r.Total;
                 DealtDamageThisTurn = true;
-                rollText = $" → {thunderR.Total}⚡ + {forceR.Total} Force = {total} TOTAL + Dismemberment!";
-                PushSingleSpellSquare("World's End Chord", "6d10⚡ + 6d10 Force", "LINE 120ft", "AUTO", total, thunderR.Total, 12, false, false, $"6d10⚡:{thunderR.Total} + 6d10 Force:{forceR.Total}");
+                int approxThunder = spell.RollDamageType.Contains("Thunder", StringComparison.OrdinalIgnoreCase) ? r.Total / 2 : 0;
+                rollText = $" → {r.Total} ({r.Breakdown}) {spell.RollDamageType} + Dismemberment!";
+                PushSpellSquare(spell.Name, expr.NormalizedFormula, "LINE", "AUTO", r.Total, approxThunder, r.DiceCount, false, false, r.Breakdown);
                 break;
+            }
 
             default:
-                if (spell.RollDiceCount.HasValue && spell.RollDieSides.HasValue)
+                if (!string.IsNullOrWhiteSpace(spell.RollFormula))
                 {
-                    var r = _dice.RollDice(spell.RollDiceCount.Value, spell.RollDieSides.Value);
-                    rollText = $" → {r.Detail} {spell.RollDamageType}.";
-                    bool isTh = string.Equals(spell.RollDamageType, "Thunder", StringComparison.OrdinalIgnoreCase);
-                    TotalDamageDealtInCombat += r.Total;
-                    DealtDamageThisTurn = true;
-                    PushSingleSpellSquare(spell.Name, $"{spell.RollDiceCount}d{spell.RollDieSides} {spell.RollDamageType}", "SPELL", "CAST", r.Total, isTh ? r.Total : 0, spell.RollDiceCount.Value, false, false, r.Detail);
+                    var expr = DiceExpressionParser.Parse(spell.RollFormula);
+                    var r = DiceExpressionParser.Roll(_dice, expr, false, CriticalRule.FractureMaxDice);
+                    bool isHeal = spell.RollDamageType.Contains("Heal", StringComparison.OrdinalIgnoreCase);
+                    if (isHeal)
+                    {
+                        CurrentHp = Math.Min(MaxHp, CurrentHp + r.Total);
+                        rollText = $" → Healed {r.Total} ({r.Breakdown}).";
+                        PushSpellSquare(spell.Name, expr.NormalizedFormula, "HEAL", $"+{r.Total}", 0, 0, r.DiceCount, false, false, r.Breakdown);
+                    }
+                    else
+                    {
+                        bool isTh = spell.RollDamageType.Contains("Thunder", StringComparison.OrdinalIgnoreCase);
+                        if (!IsGrandSoloActive) TotalDamageDealtInCombat += r.Total;
+                        DealtDamageThisTurn = true;
+                        rollText = $" → {r.Total} ({r.Breakdown}) {spell.RollDamageType}.";
+                        PushSpellSquare(spell.Name, expr.NormalizedFormula, "SPELL", "CAST", r.Total, isTh ? r.Total : 0, r.DiceCount, false, false, r.Breakdown);
+                    }
                 }
                 break;
         }
@@ -886,11 +1056,11 @@ public sealed class CombatEngine
         return true;
     }
 
-    private void PushSingleSpellSquare(string title, string sub, string caption, string rollVal, int dmg, int thunder, int diceCount, bool crit, bool fail, string detail)
+    private void PushSpellSquare(string title, string sub, string caption, string rollVal, int dmg, int thunder, int diceCount, bool crit, bool fail, string detail)
     {
         var sq = new AttackRollSquare
         {
-            Index = 1,
+            Index = _rollSquares.Count + 1,
             Title = title,
             SubtitleTag = sub,
             RollCaption = caption,
@@ -900,21 +1070,20 @@ public sealed class CombatEngine
             TotalDiceRolled = diceCount,
             IsCriticalHit = crit,
             IsCriticalFail = fail,
-            IsBankedGrandSolo = false,
+            IsBankedGrandSolo = IsGrandSoloActive && dmg > 0,
+            GrandSoloTurnNumber = IsGrandSoloActive ? GrandSoloTurnNumber : 0,
+            ShowPowerPill = false,
             DetailLine = detail
         };
-        _rollSquares.Insert(0, sq);
+
+        if (IsGrandSoloActive) _rollSquares.Add(sq);
+        else _rollSquares.Insert(0, sq);
+
         LastRollBatch = new RollBatchSummary
         {
-            SourceName = title,
-            Squares = [sq],
-            TargetInsideQuagmire = QuagmireActive && TargetInsideQuagmire,
-            IsGrandSoloBanked = false
+            SourceName = IsGrandSoloActive ? $"Grand Solo (T1–T{GrandSoloTurnNumber})" : title,
+            TargetInsideQuagmire = QuagmireActive && TargetInsideQuagmire
         };
-        if (LastRollBatch.HarmonicSiphonHeal > LastEligibleSiphonHeal && !HarmonicSiphonUsedThisTurn)
-        {
-            LastEligibleSiphonHeal = LastRollBatch.HarmonicSiphonHeal;
-        }
     }
 
     private void AddOrRefreshBuff(ActiveBuffKind kind, string name, string category, string summary, int rounds)
@@ -931,42 +1100,22 @@ public sealed class CombatEngine
         });
     }
 
-    // === GRAND SOLO CONTROLS ===
-
-    public bool TriggerGrandSolo(bool requireCost = true)
-    {
-        if (requireCost)
-        {
-            var gs = BattleSymphonyCatalog.AllSpells.First(s => s.Mechanic == SymphonySpellMechanic.GrandSolo);
-            return CastSymphonySpell(gs);
-        }
-
-        if (IsGrandSoloActive)
-        {
-            DetonateGrandSolo();
-            return true;
-        }
-
-        StartGrandSolo("Visual Toggle");
-        return true;
-    }
+    // === GRAND SOLO 3-TURN MANAGEMENT ===
 
     private void StartGrandSolo(string paidLabel)
     {
         IsGrandSoloActive = true;
         GrandSoloTurnNumber = 1;
-        GrandSoloBankedDamage = 0;
-        GrandSoloBankedDarts = 0;
-        GrandSoloBankedDice = 0;
-        GrandSoloBankedCrits = 0;
+        _rollSquares.Clear();
         ActionUsed = false;
         BonusActionUsed = false;
         HarmonicSiphonUsedThisTurn = false;
 
         AddOrRefreshBuff(ActiveBuffKind.GrandSolo, "GRAND SOLO · TIME FROZEN", "Symphony",
-            "3 Frozen Turns · Paralyzed · Advantage + Crit 18–20 (Max Dice)", 3);
+            "3 Separate Frozen Turns · Enemies Paralyzed · Advantage + Crit 18–20 (Max Dice)", 3);
 
-        AddLog(LogCategory.GrandSolo, $"★ GRAND SOLO ON ({paidLabel})! Advantage + Crit 18–20 (Max Dice). All damage banks until detonation!");
+        LastTurnTransitionBanner = "★ GRAND SOLO TURN 1 / 3 — Time Frozen! Reload (Bonus Action) & Attack freely (Cyan T1 squares).";
+        AddLog(LogCategory.GrandSolo, $"★ GRAND SOLO CAST ({paidLabel})! Frozen Turn 1/3 begins — Reload uses Bonus Action & ammo is tracked normally.");
     }
 
     public int DetonateGrandSolo()
@@ -981,20 +1130,37 @@ public sealed class CombatEngine
 
         IsGrandSoloActive = false;
         GrandSoloTurnNumber = 0;
-        GrandSoloBankedDamage = 0;
-        GrandSoloBankedDarts = 0;
-        GrandSoloBankedDice = 0;
-        GrandSoloBankedCrits = 0;
         _buffs.RemoveAll(b => b.Kind == ActiveBuffKind.GrandSolo);
 
-        if (detonated > 0)
+        // Keep squares on board for inspection, or clear banked flag so they don't re-detonate
+        for (int i = 0; i < _rollSquares.Count; i++)
         {
-            AddLog(LogCategory.GrandSolo, $"★ TIME RESUMES — DETONATED {detonated} DMG ({darts} attacks, {dice} dice, {crits} crits)!");
+            var s = _rollSquares[i];
+            if (s.IsBankedGrandSolo)
+            {
+                _rollSquares[i] = new AttackRollSquare
+                {
+                    Index = s.Index,
+                    Title = s.Title,
+                    SubtitleTag = s.SubtitleTag,
+                    RollCaption = s.RollCaption,
+                    RollDisplayValue = s.RollDisplayValue,
+                    DamageValue = s.DamageValue,
+                    ThunderDamage = s.ThunderDamage,
+                    TotalDiceRolled = s.TotalDiceRolled,
+                    IsCriticalHit = s.IsCriticalHit,
+                    IsCriticalFail = s.IsCriticalFail,
+                    IsBankedGrandSolo = false,
+                    GrandSoloTurnNumber = s.GrandSoloTurnNumber,
+                    IsHalfDamageExtra = s.IsHalfDamageExtra,
+                    ShowPowerPill = s.ShowPowerPill,
+                    DetailLine = s.DetailLine
+                };
+            }
         }
-        else
-        {
-            AddLog(LogCategory.Info, "Grand Solo ended.");
-        }
+
+        LastTurnTransitionBanner = $"★ TIME RESUMED — Detonated {detonated} DMG ({darts} hits, {dice} dice, {crits} crits)!";
+        AddLog(LogCategory.GrandSolo, $"★ TIME RESUMES — GRAND SOLO DETONATION! {darts} hit(s) ({dice} dice, {crits} crits) dealt {detonated} TOTAL DAMAGE!");
         return detonated;
     }
 
@@ -1014,7 +1180,7 @@ public sealed class CombatEngine
             return 0;
         }
 
-        int healAmount = manualHealAmount ?? LastEligibleSiphonHeal;
+        int healAmount = manualHealAmount ?? BoardHarmonicSiphonHeal;
         if (healAmount <= 0)
         {
             int thunderDice = ExtraThunderDicePerDart;
@@ -1032,13 +1198,12 @@ public sealed class CombatEngine
         int gained = CurrentHp - before;
         HarmonicSiphonUsedThisTurn = true;
         TotalSiphonHealedInCombat += gained;
-        LastEligibleSiphonHeal = 0;
 
         AddLog(LogCategory.Heal, $"Harmonic Siphon healed +{healAmount} HP (net +{gained} → {CurrentHp}/{MaxHp}).");
         return gained;
     }
 
-    // === BUFF MANAGEMENT & TURN PROGRESSION ===
+    // === BUFF MANAGEMENT & TURN PROGRESSION WITH CLEAR PER-STACK FLUTE REPORT ===
 
     public bool RemoveBuffById(Guid id)
     {
@@ -1061,16 +1226,21 @@ public sealed class CombatEngine
                 ActionUsed = false;
                 BonusActionUsed = false;
                 HarmonicSiphonUsedThisTurn = false;
-                LastEligibleSiphonHeal = 0;
                 DealtDamageThisTurn = false;
+
                 var gs = _buffs.FirstOrDefault(b => b.Kind == ActiveBuffKind.GrandSolo);
                 if (gs != null) gs.RemainingRounds = 4 - GrandSoloTurnNumber;
-                AddLog(LogCategory.GrandSolo, $"★ Grand Solo — Frozen Turn {GrandSoloTurnNumber}/3! Banked: {GrandSoloBankedDamage} DMG.");
+
+                string colorHint = GrandSoloTurnNumber == 2 ? "Magenta T2" : "Amber T3";
+                LastTurnTransitionBanner = $"★ GRAND SOLO TURN {GrandSoloTurnNumber} / 3 ({colorHint}) — Action, Bonus Action & Siphon refreshed! Banked: {GrandSoloBankedDamage} DMG.";
+                AddLog(LogCategory.GrandSolo, LastTurnTransitionBanner);
                 return;
             }
+
             DetonateGrandSolo();
         }
 
+        // Standard Fracture End-of-Turn duration countdown (4-turn Flute buffs tick individually!)
         var expired = new List<ActiveBuff>();
         foreach (var buff in _buffs)
         {
@@ -1089,7 +1259,7 @@ public sealed class CombatEngine
         {
             _buffs.Remove(ex);
             if (ex.Kind == ActiveBuffKind.Quagmire) { QuagmireActive = false; QuagmireRoundsActive = 0; }
-            AddLog(LogCategory.Info, $"Effect expired: {ex.Name}.");
+            AddLog(LogCategory.Warning, $"Expired: {ex.Name}.");
         }
 
         CurrentTurn++;
@@ -1099,7 +1269,6 @@ public sealed class CombatEngine
         DodgeOnlyThisRound = false;
         QuagmireMaintainedThisTurn = false;
         HarmonicSiphonUsedThisTurn = false;
-        LastEligibleSiphonHeal = 0;
         BassTriggerUsed = false;
         TempoTriggerUsed = false;
         TrebleTriggerUsed = false;
@@ -1107,8 +1276,25 @@ public sealed class CombatEngine
 
         if (QuagmireActive) QuagmireRoundsActive++;
 
-        AddLog(LogCategory.Info, $"━━━ Turn {CurrentTurn} ━━━ Roll 1d6 Composer's Ear" +
-            (QuagmireActive ? $" · Maintain Quagmire ({QuagmireMaintenanceCost}M)." : "."));
+        // Build crisp per-stack flute duration summary for the user!
+        var timerParts = new List<string>();
+        if (TempoStacks.Count > 0)
+            timerParts.Add($"Tempo [{string.Join(", ", TempoStacks.Select(b => $"#{b.StackNumber}: {b.RemainingRounds}t"))}]");
+        if (TrebleStacks.Count > 0)
+            timerParts.Add($"Treble [{string.Join(", ", TrebleStacks.Select(b => $"#{b.StackNumber}: {b.RemainingRounds}t"))}]");
+        if (BassStacks.Count > 0)
+            timerParts.Add($"Bass [{string.Join(", ", BassStacks.Select(b => $"#{b.StackNumber}: {b.RemainingRounds}t"))}]");
+
+        string fluteSummary = timerParts.Count > 0
+            ? $"Flute Timers: {string.Join(" · ", timerParts)}"
+            : "No active Flute buffs";
+
+        string expSummary = expired.Count > 0
+            ? $" · Expired: {string.Join(", ", expired.Select(e => e.Name))}"
+            : string.Empty;
+
+        LastTurnTransitionBanner = $"Turn {CurrentTurn} — {fluteSummary}{expSummary}";
+        AddLog(LogCategory.Info, $"━━━ {LastTurnTransitionBanner} ━━━");
     }
 
     public void TakeShortRest()
@@ -1136,7 +1322,7 @@ public sealed class CombatEngine
         int total = chosen + EffectiveDodgeBonus;
         string tag = chosen == 20 ? " (NAT 20!)" : chosen == 1 ? " (NAT 1!)" : "";
         string msg = $"Dodge: d20 [{r1}] + {EffectiveDodgeBonus} = {total}{tag}";
-        PushSingleSpellSquare("Dodge Roll", $"1d20 + {EffectiveDodgeBonus}", "DODGE", total.ToString(), 0, 0, 1, chosen == 20, chosen == 1, msg);
+        PushSpellSquare("Dodge Roll", $"1d20+{EffectiveDodgeBonus}", "DODGE", total.ToString(), 0, 0, 1, chosen == 20, chosen == 1, msg);
         AddLog(chosen == 20 ? LogCategory.Crit : chosen == 1 ? LogCategory.Warning : LogCategory.Info, msg);
         return msg;
     }

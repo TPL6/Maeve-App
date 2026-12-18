@@ -1,49 +1,65 @@
 namespace MaeveBattleSymphony.Models;
 
 /// <summary>
-/// Represents a single Attack/Spell Roll Square (inspired by dark tabletop VTT roll cards):
-/// displays the Attack Name, prominent ATTACK roll number | prominent DAMAGE number,
-/// Crit highlight, and concise dice/Thunder breakdown.
+/// Represents one individual Attack, Spell, or Saving Throw Roll Square.
+/// Supports distinct color-coding per Grand Solo Turn (1/2/3), explicit 50% Extra Attack badges,
+/// and live removal (deleting a missed square automatically subtracts from all totals).
 /// </summary>
 public sealed class AttackRollSquare
 {
     public Guid Id { get; } = Guid.NewGuid();
     public required int Index { get; init; }
-    public required string Title { get; init; }        // e.g. "Spy Flute Dart #1" or "Death Whistle"
-    public required string SubtitleTag { get; init; }  // e.g. "14d6 · Primary" or "12d6 · Extra 50%"
-    public required string RollCaption { get; init; }  // "ATTACK" or "SAVE DC" or "AUTO"
-    public required string RollDisplayValue { get; init; } // e.g. "26" or "DC 20" or "HIT"
+    public required string Title { get; init; }           // e.g. "Spy Flute Dart #1" or "CHA Save"
+    public required string SubtitleTag { get; init; }     // e.g. "14d6" or "12d6"
+    public required string RollCaption { get; init; }     // "ATTACK", "SAVE", "DODGE", "AUTO"
+    public required string RollDisplayValue { get; init; } // e.g. "26"
     public required int DamageValue { get; init; }
     public required int ThunderDamage { get; init; }
     public required int TotalDiceRolled { get; init; }
     public required bool IsCriticalHit { get; init; }
     public required bool IsCriticalFail { get; init; }
     public required bool IsBankedGrandSolo { get; init; }
-    public required string DetailLine { get; init; }   // e.g. "d20 Adv [18,12]+8 · 24 base + 60⚡"
 
-    public string BadgeText => IsCriticalHit
+    /// <summary>
+    /// 0 = normal turn; 1, 2, or 3 = Grand Solo Frozen Turn 1 / 2 / 3 (drives distinct border &amp; emblem colors!).
+    /// </summary>
+    public int GrandSoloTurnNumber { get; init; }
+
+    /// <summary>
+    /// Marks whether this roll was a 50% base-damage extra attack (from Buff Flauta Tempo) vs 100% full attack.
+    /// </summary>
+    public bool IsHalfDamageExtra { get; init; }
+
+    /// <summary>
+    /// Shows the 100% FULL / 50% BASE pill on attack rolls (false for saves/utility rolls).
+    /// </summary>
+    public bool ShowPowerPill { get; init; }
+
+    public required string DetailLine { get; init; }
+
+    public string PowerPillText => IsHalfDamageExtra ? "50% BASE" : "100% FULL";
+
+    public string TurnColorTag => GrandSoloTurnNumber switch
+    {
+        1 => "SOLO T1",
+        2 => "SOLO T2",
+        3 => "SOLO T3",
+        _ => string.Empty
+    };
+
+    public bool HasTurnColorTag => GrandSoloTurnNumber is >= 1 and <= 3;
+
+    public string CritBadgeText => IsCriticalHit
         ? "CRIT!"
         : IsCriticalFail
             ? "NAT 1"
-            : IsBankedGrandSolo
-                ? "BANKED"
-                : string.Empty;
+            : string.Empty;
 
-    public bool HasBadge => !string.IsNullOrEmpty(BadgeText);
+    public bool HasCritBadge => !string.IsNullOrEmpty(CritBadgeText);
 }
 
 public sealed class RollBatchSummary
 {
     public required string SourceName { get; init; }
-    public required List<AttackRollSquare> Squares { get; init; }
     public required bool TargetInsideQuagmire { get; init; }
-    public required bool IsGrandSoloBanked { get; init; }
-
-    public int AttackCount => Squares.Count;
-    public int TotalDice => Squares.Sum(s => s.TotalDiceRolled);
-    public int TotalDamage => Squares.Sum(s => s.DamageValue);
-    public int TotalThunder => Squares.Sum(s => s.ThunderDamage);
-    public int CritsCount => Squares.Count(s => s.IsCriticalHit);
-    public int BestSingleThunder => Squares.Count == 0 ? 0 : Squares.Max(s => s.IsCriticalFail ? 0 : s.ThunderDamage);
-    public int HarmonicSiphonHeal => TargetInsideQuagmire ? BestSingleThunder / 2 : 0;
 }

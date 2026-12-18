@@ -38,6 +38,91 @@ public sealed class StackPipItem
     public bool IsActive { get; init; }
 }
 
+public sealed class BuffTimerChipViewModel
+{
+    public required Guid BuffId { get; init; }
+    public required int StackNumber { get; init; }
+    public required int RemainingRounds { get; init; }
+    public required bool JustCastThisTurn { get; init; }
+    public required ICommand RemoveCommand { get; init; }
+
+    public bool IsExpiringSoon => RemainingRounds == 1 && !JustCastThisTurn;
+    public string Label => JustCastThisTurn
+        ? $"#{StackNumber}: {RemainingRounds}t (new)"
+        : (RemainingRounds == 1 ? $"#{StackNumber}: 1t!" : $"#{StackNumber}: {RemainingRounds}t");
+}
+
+public sealed class AbilityStatViewModel : ObservableObject
+{
+    private readonly MainViewModel _owner;
+    private readonly AbilityStatEntry _entry;
+
+    public AbilityStatViewModel(MainViewModel owner, AbilityStatEntry entry)
+    {
+        _owner = owner;
+        _entry = entry;
+        RollSaveCommand = new RelayCommand(() => _owner.ExecuteRollSave(_entry.Kind));
+        RollCheckCommand = new RelayCommand(() => _owner.ExecuteRollCheck(_entry.Kind));
+    }
+
+    public AbilityStatKind Kind => _entry.Kind;
+    public string Name => _entry.Kind.ToString();
+
+    public int Score
+    {
+        get => _entry.Score;
+        set
+        {
+            int clamped = Math.Clamp(value, 1, 40);
+            if (_entry.Score != clamped)
+            {
+                _entry.Score = clamped;
+                _owner.OnStatsOrProfileChanged();
+            }
+        }
+    }
+
+    public bool SaveProficient
+    {
+        get => _entry.SaveProficient;
+        set
+        {
+            if (_entry.SaveProficient != value)
+            {
+                _entry.SaveProficient = value;
+                _owner.OnStatsOrProfileChanged();
+            }
+        }
+    }
+
+    public int Modifier => _entry.Modifier;
+    public string ModifierText => Modifier >= 0 ? $"+{Modifier}" : Modifier.ToString();
+    public int SaveBonus => _entry.GetSaveBonus(_owner.ProficiencyBonus);
+    public string SaveBonusText => SaveBonus >= 0 ? $"+{SaveBonus}" : SaveBonus.ToString();
+
+    public ICommand RollSaveCommand { get; }
+    public ICommand RollCheckCommand { get; }
+}
+
+public sealed class LeftWidgetHostViewModel
+{
+    public required string WidgetKey { get; init; }
+    public required string DisplayName { get; init; }
+    public required MainViewModel Owner { get; init; }
+    public required bool CanMoveUp { get; init; }
+    public required bool CanMoveDown { get; init; }
+    public required ICommand MoveUpCommand { get; init; }
+    public required ICommand MoveDownCommand { get; init; }
+    public required ICommand HideCommand { get; init; }
+}
+
+public sealed class HiddenWidgetItem
+{
+    public required string WidgetKey { get; init; }
+    public required string DisplayName { get; init; }
+    public required ICommand RestoreCommand { get; init; }
+}
+
 public sealed class AbilityRowViewModel : ObservableObject
 {
     private bool _isExpanded;
@@ -69,7 +154,6 @@ public sealed class AbilityRowViewModel : ObservableObject
         set => SetProperty(ref _isSelectedForVolley, value);
     }
 
-    public string CategoryBadge => Ability.Category.ToString().ToUpperInvariant();
     public string ManaTag => Ability.ManaCost > 0 ? $"{Ability.ManaCost}M" : "0M";
     public bool HasManaCost => Ability.ManaCost > 0;
 }
@@ -79,29 +163,52 @@ public sealed class SymphonySpellItemViewModel : ObservableObject
     public required SymphonySpell Spell { get; init; }
     public bool CanCastNow { get; set; }
     public required ICommand CastCommand { get; init; }
+    public required ICommand EditCommand { get; init; }
+    public required ICommand DuplicateCommand { get; init; }
+    public required ICommand DeleteCommand { get; init; }
 
-    public string ActionBadge => Spell.ActionType == "Main Action" ? "MAIN ACTION" : "BONUS";
+    public string ActionBadge => Spell.ActionType == "Main Action" ? "MAIN ACTION" : Spell.ActionType.ToUpperInvariant();
     public string ManaBadge => $"{Spell.ManaCost}M";
     public bool HasRollFormula => !string.IsNullOrWhiteSpace(Spell.RollFormula);
+    public string RollDisplayTag => HasRollFormula ? $"{Spell.RollFormula} {Spell.RollDamageType}" : string.Empty;
 }
 
 public sealed class MainViewModel : ObservableObject
 {
     private readonly CombatEngine _engine;
     private readonly AbilityLibraryService _libraryService;
+    private readonly LayoutPersistenceService _layoutService;
+    private readonly SymphonyLibraryService _symphonyService;
+    private readonly LayoutConfig _layoutConfig;
     private readonly List<CustomAbility> _abilities = [];
+    private readonly List<SymphonySpell> _symphonySpells = [];
     private readonly HashSet<Guid> _expandedAbilityIds = [];
 
     private Guid _selectedVolleyAbilityId;
     private int _selectedTabIndex;
-    private int _customAttackCount = 5;
+    private bool _isEditLayoutMode;
+    private int _incomingHitDamage = 20;
 
-    // Battle Symphony filters
+    // Battle Symphony filters & inline editor
     private int _selectedTierFilter;
     private string _selectedNoteFilter = "All";
     private string _spellSearchText = string.Empty;
+    private bool _isSymphonyEditorOpen;
+    private string? _editingSymphonySpellId;
+    private string _symName = string.Empty;
+    private int _symTier = 1;
+    private int _symBassCost;
+    private int _symTempoCost;
+    private int _symTrebleCost;
+    private int _symManaCost = 1;
+    private string _symActionType = "Bonus Action";
+    private string _symRollFormula = string.Empty;
+    private string _symRollDamageType = "Thunder";
+    private int _symDurationRounds = 1;
+    private SymphonySpellMechanic _symMechanic = SymphonySpellMechanic.Standard;
+    private string _symEffect = string.Empty;
 
-    // Attack/Spell Creator form fields
+    // Attack/Spell Creator fields
     private Guid? _editingAbilityId;
     private string _editorName = string.Empty;
     private AbilityCategory _editorCategory = AbilityCategory.Attack;
@@ -121,25 +228,36 @@ public sealed class MainViewModel : ObservableObject
     private bool _editorExtraAttacksHalfBaseDice = true;
     private string _editorDescription = string.Empty;
 
-    public MainViewModel() : this(new CombatEngine(), new AbilityLibraryService())
+    public MainViewModel() : this(new CombatEngine(), new AbilityLibraryService(), new LayoutPersistenceService(), new SymphonyLibraryService())
     {
     }
 
-    public MainViewModel(CombatEngine engine, AbilityLibraryService libraryService)
+    public MainViewModel(CombatEngine engine, AbilityLibraryService libraryService, LayoutPersistenceService? layoutService = null, SymphonyLibraryService? symphonyService = null)
     {
         _engine = engine;
         _libraryService = libraryService;
+        _layoutService = layoutService ?? new LayoutPersistenceService();
+        _symphonyService = symphonyService ?? new SymphonyLibraryService();
+        _layoutConfig = _layoutService.LoadOrCreateDefault();
+
+        _engine.LoadProfile(_layoutConfig.Profile);
+        _engine.CurrentHp = _engine.MaxHp;
+        _engine.CurrentMana = _engine.MaxMana;
 
         _abilities.AddRange(_libraryService.LoadOrCreateDefaults());
+        _symphonySpells.AddRange(_symphonyService.LoadOrCreateDefaults());
         _selectedVolleyAbilityId = _abilities.FirstOrDefault()?.Id ?? Guid.Empty;
 
-        // Turn / Rest / Vitals commands
+        // Turn, Rest & Edit Layout
         NextTurnCommand = new RelayCommand(() => { _engine.EndTurnAndAdvance(); RefreshAll(); });
         ResetCombatCommand = new RelayCommand(() => { _engine.ResetCombat(); RefreshAll(); });
         ShortRestCommand = new RelayCommand(() => { _engine.TakeShortRest(); RefreshAll(); });
         LongRestCommand = new RelayCommand(() => { _engine.TakeLongRest(); RefreshAll(); });
         RollDodgeCommand = new RelayCommand(() => { _engine.RollDodgeCheck(); RefreshAll(); });
+        ToggleEditLayoutCommand = new RelayCommand(() => { IsEditLayoutMode = !IsEditLayoutMode; });
+        ResetLayoutCommand = new RelayCommand(ExecuteResetLayout);
 
+        // Vitals & Armor Hit
         AdjustHpCommand = new RelayCommand(p =>
         {
             if (int.TryParse(p?.ToString(), out int d))
@@ -158,11 +276,18 @@ public sealed class MainViewModel : ObservableObject
             }
         });
 
+        TakeIncomingHitCommand = new RelayCommand(p =>
+        {
+            string kind = p?.ToString() ?? "PR";
+            _engine.ApplyIncomingDamage(_incomingHitDamage, kind);
+            RefreshAll();
+        });
+
         ToggleActionUsedCommand = new RelayCommand(() => { _engine.ActionUsed = !_engine.ActionUsed; RefreshAll(); });
         ToggleBonusUsedCommand = new RelayCommand(() => { _engine.BonusActionUsed = !_engine.BonusActionUsed; RefreshAll(); });
         ToggleReactionUsedCommand = new RelayCommand(() => { _engine.ReactionUsed = !_engine.ReactionUsed; RefreshAll(); });
 
-        // Composer's Ear Note Bank
+        // Composer's Ear
         RollComposersEarCommand = new RelayCommand(() => { _engine.RollComposersEar(); RefreshAll(); });
         AddBassNoteCommand = new RelayCommand(() => { _engine.AddNote(NoteType.Bass, "Manual"); RefreshAll(); });
         AddTempoNoteCommand = new RelayCommand(() => { _engine.AddNote(NoteType.Tempo, "Manual"); RefreshAll(); });
@@ -180,7 +305,7 @@ public sealed class MainViewModel : ObservableObject
         TriggerTempoActionCommand = new RelayCommand(() => { _engine.TriggerActionNote(NoteType.Tempo); RefreshAll(); });
         TriggerTrebleActionCommand = new RelayCommand(() => { _engine.TriggerActionNote(NoteType.Treble); RefreshAll(); });
 
-        // Visual Buff Flauta Stackers (+ / - free visual, and Cast w/ Note + 1M)
+        // Visual Buff Flauta Stackers (4 bars each + per-stack timers!)
         AddTempoStackVisualCommand = new RelayCommand(() => { _engine.CastBuffFlauta(NoteType.Tempo, requireNoteAndMana: false); RefreshAll(); });
         RemoveTempoStackVisualCommand = new RelayCommand(() => { _engine.RemoveFlautaStack(NoteType.Tempo); RefreshAll(); });
         CastTempoStackCommand = new RelayCommand(() => { _engine.CastBuffFlauta(NoteType.Tempo, requireNoteAndMana: true); RefreshAll(); });
@@ -193,16 +318,17 @@ public sealed class MainViewModel : ObservableObject
         RemoveBassStackVisualCommand = new RelayCommand(() => { _engine.RemoveFlautaStack(NoteType.Bass); RefreshAll(); });
         CastBassStackCommand = new RelayCommand(() => { _engine.CastBuffFlauta(NoteType.Bass, requireNoteAndMana: true); RefreshAll(); });
 
-        AdjustManualExtraAttacksCommand = new RelayCommand(p =>
+        AdjustManualFullAttacksCommand = new RelayCommand(p =>
         {
-            if (int.TryParse(p?.ToString(), out int d))
-            {
-                _engine.AdjustManualExtraAttacks(d);
-                RefreshAll();
-            }
+            if (int.TryParse(p?.ToString(), out int d)) { _engine.AdjustManualFullExtraAttacks(d); RefreshAll(); }
         });
 
-        // Quagmire & Grand Solo & Quick Buff Chips
+        AdjustManualHalfAttacksCommand = new RelayCommand(p =>
+        {
+            if (int.TryParse(p?.ToString(), out int d)) { _engine.AdjustManualHalfExtraAttacks(d); RefreshAll(); }
+        });
+
+        // Unified Resonant Quagmire Card Commands
         ToggleQuagmireVisualCommand = new RelayCommand(() =>
         {
             if (_engine.QuagmireActive) _engine.DropResonantQuagmire();
@@ -212,8 +338,6 @@ public sealed class MainViewModel : ObservableObject
         CastQuagmireCommand = new RelayCommand(() => { _engine.CastResonantQuagmire(spendCost: true); RefreshAll(); });
         MaintainQuagmireCommand = new RelayCommand(() => { _engine.MaintainResonantQuagmire(); RefreshAll(); });
 
-        ToggleGrandSoloVisualCommand = new RelayCommand(() => { _engine.TriggerGrandSolo(requireCost: false); RefreshAll(); });
-        TriggerGrandSoloCommand = new RelayCommand(() => { _engine.TriggerGrandSolo(requireCost: true); RefreshAll(); });
         DetonateGrandSoloCommand = new RelayCommand(() => { _engine.DetonateGrandSolo(); RefreshAll(); });
 
         ToggleQuickBuffCommand = new RelayCommand(p =>
@@ -227,42 +351,32 @@ public sealed class MainViewModel : ObservableObject
 
         RemoveBuffCommand = new RelayCommand(p =>
         {
-            if (p is ActiveBuff b)
-            {
-                _engine.RemoveBuffById(b.Id);
-                RefreshAll();
-            }
+            if (p is ActiveBuff b) { _engine.RemoveBuffById(b.Id); RefreshAll(); }
+            else if (p is Guid id) { _engine.RemoveBuffById(id); RefreshAll(); }
         });
 
-        // Spy Flute & Multi-Attack Volley Launcher
-        ReloadFluteCommand = new RelayCommand(() => { _engine.ReloadSpyFlute(spendMana: true); RefreshAll(); });
+        // Spy Flute & Volley Rolling
+        ReloadFluteCommand = new RelayCommand(() => { _engine.ReloadSpyFlute(spendManaAndBonus: true); RefreshAll(); });
         ApplyHarmonicSiphonCommand = new RelayCommand(() => { _engine.ApplyHarmonicSiphon(); RefreshAll(); });
 
         RollCurrentVolleyCommand = new RelayCommand(() =>
         {
             var ab = GetSelectedVolleyAbility();
-            if (ab != null) _engine.RollCustomAbility(ab, overrideAttackCount: _engine.EffectiveDartsPerAction, ignoreAmmo: false);
+            if (ab != null) _engine.RollCustomAbility(ab);
             RefreshAll();
         });
 
-        RollGrandSoloBarrageCommand = new RelayCommand(() =>
+        RollSingleFullAttackCommand = new RelayCommand(() =>
         {
             var ab = GetSelectedVolleyAbility();
-            if (ab != null)
-            {
-                int total = _engine.PreviewGrandSoloThreeTurnDarts;
-                _engine.RollCustomAbility(ab, overrideAttackCount: total, ignoreAmmo: false, isGrandSoloMultiTurnBarrage: true);
-            }
+            if (ab != null) _engine.RollCustomAbility(ab, overrideFullCount: 1, overrideHalfCount: 0);
             RefreshAll();
         });
 
-        RollCustomCountCommand = new RelayCommand(p =>
+        RollSingleHalfAttackCommand = new RelayCommand(() =>
         {
             var ab = GetSelectedVolleyAbility();
-            if (ab == null) return;
-            int count = p != null && int.TryParse(p.ToString(), out int preset) ? preset : _customAttackCount;
-            bool isMultiTurn = count >= _engine.EffectiveDartsPerAction * 2 && _engine.EffectiveDartsPerAction >= 3;
-            _engine.RollCustomAbility(ab, overrideAttackCount: count, ignoreAmmo: true, isGrandSoloMultiTurnBarrage: isMultiTurn);
+            if (ab != null) _engine.RollCustomAbility(ab, overrideFullCount: 0, overrideHalfCount: 1, appendToBoard: true);
             RefreshAll();
         });
 
@@ -277,11 +391,11 @@ public sealed class MainViewModel : ObservableObject
 
         ClearRollSquaresCommand = new RelayCommand(() => { _engine.ClearRollSquares(); RefreshAll(); });
 
-        // Creator / Editor commands
+        // Creator / Editor
         OpenNewAbilityCreatorCommand = new RelayCommand(() =>
         {
             LoadNewAbilityIntoEditor();
-            SelectedTabIndex = 2; // Creator tab
+            SelectedTabIndex = 2;
         });
 
         SaveEditorAbilityCommand = new RelayCommand(SaveEditorAbility);
@@ -300,15 +414,27 @@ public sealed class MainViewModel : ObservableObject
             RefreshAll();
         });
 
-        // Battle Symphony Filters & Cost Rule
+        // Battle Symphony Filters, Editor & Cost Rule
         SetTierFilterCommand = new RelayCommand(p => { if (int.TryParse(p?.ToString(), out int t)) SelectedTierFilter = t; });
         SetNoteFilterCommand = new RelayCommand(p => { if (p is string n) SelectedNoteFilter = n; });
+        OpenNewSymphonySpellCommand = new RelayCommand(OpenNewSymphonyEditor);
+        SaveSymphonySpellCommand = new RelayCommand(SaveSymphonyEditor);
+        CancelSymphonyEditorCommand = new RelayCommand(() => { IsSymphonyEditorOpen = false; });
+        RestoreSymphonyDefaultsCommand = new RelayCommand(() =>
+        {
+            _symphonySpells.Clear();
+            _symphonySpells.AddRange(BattleSymphonyCatalog.CreateDefaults());
+            _symphonyService.Save(_symphonySpells);
+            IsSymphonyEditorOpen = false;
+            _engine.AddLog(LogCategory.Info, "Restored default 25 Battle Symphony spells.");
+            RefreshAll();
+        });
         ToggleQuagmirePresetCommand = new RelayCommand(() =>
         {
             _engine.QuagmirePreset = _engine.QuagmirePreset == QuagmireCostPreset.OfficialDmGuide
                 ? QuagmireCostPreset.ComboSheetLegacy
                 : QuagmireCostPreset.OfficialDmGuide;
-            _engine.AddLog(LogCategory.Info, $"Quagmire cost rule switched to {QuagmirePresetLabel}.");
+            _engine.AddLog(LogCategory.Info, $"Quagmire cost rule: {QuagmirePresetLabel}.");
             RefreshAll();
         });
 
@@ -328,12 +454,18 @@ public sealed class MainViewModel : ObservableObject
         RefreshAll();
     }
 
-    // === COLLECTIONS ===
+    // === OBSERVABLE COLLECTIONS ===
+    public ObservableCollection<LeftWidgetHostViewModel> VisibleLeftWidgets { get; } = [];
+    public ObservableCollection<HiddenWidgetItem> HiddenLeftWidgets { get; } = [];
+    public ObservableCollection<AbilityStatViewModel> StatRows { get; } = [];
     public ObservableCollection<NoteSlotItem> NoteSlots { get; } = [];
     public ObservableCollection<AmmoChamberItem> AmmoChambers { get; } = [];
     public ObservableCollection<StackPipItem> TempoPips { get; } = [];
     public ObservableCollection<StackPipItem> TreblePips { get; } = [];
     public ObservableCollection<StackPipItem> BassPips { get; } = [];
+    public ObservableCollection<BuffTimerChipViewModel> TempoTimerChips { get; } = [];
+    public ObservableCollection<BuffTimerChipViewModel> TrebleTimerChips { get; } = [];
+    public ObservableCollection<BuffTimerChipViewModel> BassTimerChips { get; } = [];
     public ObservableCollection<AbilityRowViewModel> AbilityRows { get; } = [];
     public ObservableCollection<AttackRollSquare> RollSquares { get; } = [];
     public ObservableCollection<ActiveBuff> ActiveBuffs { get; } = [];
@@ -341,11 +473,13 @@ public sealed class MainViewModel : ObservableObject
     public ObservableCollection<SymphonySpellItemViewModel> FilteredSymphonySpells { get; } = [];
     public ObservableCollection<CombatLogEntry> CombatLog { get; } = [];
 
-    // Combo options for Creator dropdowns
     public AbilityCategory[] CategoryOptions { get; } = Enum.GetValues<AbilityCategory>();
     public RollMode[] RollModeOptions { get; } = Enum.GetValues<RollMode>();
     public CriticalRule[] CritRuleOptions { get; } = Enum.GetValues<CriticalRule>();
     public string[] ActionTypeOptions { get; } = ["Action", "Bonus Action", "Reaction", "Free"];
+    public string[] SymphonyActionTypeOptions { get; } = ["Bonus Action", "Main Action", "Reaction", "Free"];
+    public int[] TierOptions { get; } = [1, 2, 3, 4, 5];
+    public SymphonySpellMechanic[] SymphonyMechanicOptions { get; } = Enum.GetValues<SymphonySpellMechanic>();
     public string[] SaveAbilityOptions { get; } = ["CON", "DEX", "STR", "WIS", "INT", "CHA"];
 
     // === COMMANDS ===
@@ -354,8 +488,11 @@ public sealed class MainViewModel : ObservableObject
     public ICommand ShortRestCommand { get; }
     public ICommand LongRestCommand { get; }
     public ICommand RollDodgeCommand { get; }
+    public ICommand ToggleEditLayoutCommand { get; }
+    public ICommand ResetLayoutCommand { get; }
     public ICommand AdjustHpCommand { get; }
     public ICommand AdjustManaCommand { get; }
+    public ICommand TakeIncomingHitCommand { get; }
     public ICommand ToggleActionUsedCommand { get; }
     public ICommand ToggleBonusUsedCommand { get; }
     public ICommand ToggleReactionUsedCommand { get; }
@@ -376,20 +513,19 @@ public sealed class MainViewModel : ObservableObject
     public ICommand AddBassStackVisualCommand { get; }
     public ICommand RemoveBassStackVisualCommand { get; }
     public ICommand CastBassStackCommand { get; }
-    public ICommand AdjustManualExtraAttacksCommand { get; }
+    public ICommand AdjustManualFullAttacksCommand { get; }
+    public ICommand AdjustManualHalfAttacksCommand { get; }
     public ICommand ToggleQuagmireVisualCommand { get; }
     public ICommand CastQuagmireCommand { get; }
     public ICommand MaintainQuagmireCommand { get; }
-    public ICommand ToggleGrandSoloVisualCommand { get; }
-    public ICommand TriggerGrandSoloCommand { get; }
     public ICommand DetonateGrandSoloCommand { get; }
     public ICommand ToggleQuickBuffCommand { get; }
     public ICommand RemoveBuffCommand { get; }
     public ICommand ReloadFluteCommand { get; }
     public ICommand ApplyHarmonicSiphonCommand { get; }
     public ICommand RollCurrentVolleyCommand { get; }
-    public ICommand RollGrandSoloBarrageCommand { get; }
-    public ICommand RollCustomCountCommand { get; }
+    public ICommand RollSingleFullAttackCommand { get; }
+    public ICommand RollSingleHalfAttackCommand { get; }
     public ICommand DismissRollSquareCommand { get; }
     public ICommand ClearRollSquaresCommand { get; }
     public ICommand OpenNewAbilityCreatorCommand { get; }
@@ -398,27 +534,109 @@ public sealed class MainViewModel : ObservableObject
     public ICommand ResetLibraryDefaultsCommand { get; }
     public ICommand SetTierFilterCommand { get; }
     public ICommand SetNoteFilterCommand { get; }
+    public ICommand OpenNewSymphonySpellCommand { get; }
+    public ICommand SaveSymphonySpellCommand { get; }
+    public ICommand CancelSymphonyEditorCommand { get; }
+    public ICommand RestoreSymphonyDefaultsCommand { get; }
     public ICommand ToggleQuagmirePresetCommand { get; }
     public ICommand ClearLogCommand { get; }
     public ICommand CopyLogCommand { get; }
 
-    // === BOUND PROPERTIES ===
+    // === EDITABLE LAYOUT PROPERTIES (AUTO-SAVED TO maeve_layout.json!) ===
+
+    public bool IsEditLayoutMode
+    {
+        get => _isEditLayoutMode;
+        set
+        {
+            if (SetProperty(ref _isEditLayoutMode, value))
+            {
+                OnPropertyChanged(nameof(EditLayoutButtonText));
+            }
+        }
+    }
+
+    public string EditLayoutButtonText => IsEditLayoutMode ? "✓ Done Layout" : "✎ Edit Layout";
+
+    public double LeftColumnWidth
+    {
+        get => _layoutConfig.LeftColumnWidth;
+        set
+        {
+            double clamped = Math.Clamp(value, 280, 560);
+            if (Math.Abs(_layoutConfig.LeftColumnWidth - clamped) > 0.5)
+            {
+                _layoutConfig.LeftColumnWidth = clamped;
+                OnPropertyChanged();
+                OnPropertyChanged(nameof(LeftColumnGridLength));
+                SaveLayoutAndProfile();
+            }
+        }
+    }
+
+    public GridLength LeftColumnGridLength
+    {
+        get => new(_layoutConfig.LeftColumnWidth, GridUnitType.Pixel);
+        set => LeftColumnWidth = value.Value;
+    }
+
+    public double AttacksColumnWidth
+    {
+        get => _layoutConfig.AttacksColumnWidth;
+        set
+        {
+            double clamped = Math.Clamp(value, 300, 580);
+            if (Math.Abs(_layoutConfig.AttacksColumnWidth - clamped) > 0.5)
+            {
+                _layoutConfig.AttacksColumnWidth = clamped;
+                OnPropertyChanged();
+                OnPropertyChanged(nameof(AttacksColumnGridLength));
+                SaveLayoutAndProfile();
+            }
+        }
+    }
+
+    public GridLength AttacksColumnGridLength
+    {
+        get => new(_layoutConfig.AttacksColumnWidth, GridUnitType.Pixel);
+        set => AttacksColumnWidth = value.Value;
+    }
+
+    public double RollSquareWidth
+    {
+        get => _layoutConfig.RollSquareWidth;
+        set
+        {
+            double clamped = Math.Clamp(value, 175, 270);
+            if (Math.Abs(_layoutConfig.RollSquareWidth - clamped) > 0.5)
+            {
+                _layoutConfig.RollSquareWidth = clamped;
+                OnPropertyChanged();
+                SaveLayoutAndProfile();
+            }
+        }
+    }
+
+    public bool HasHiddenWidgets => HiddenLeftWidgets.Count > 0;
+
+    // === BOUND CHARACTER, ARMOR & VITALS PROPERTIES ===
+
     public int SelectedTabIndex
     {
         get => _selectedTabIndex;
         set => SetProperty(ref _selectedTabIndex, value);
     }
 
-    public int CustomAttackCount
+    public int IncomingHitDamage
     {
-        get => _customAttackCount;
-        set => SetProperty(ref _customAttackCount, Math.Clamp(value, 1, 30));
+        get => _incomingHitDamage;
+        set => SetProperty(ref _incomingHitDamage, Math.Clamp(value, 0, 9999));
     }
 
     public int MaxHp
     {
         get => _engine.MaxHp;
-        set { _engine.MaxHp = Math.Max(1, value); if (_engine.CurrentHp > _engine.MaxHp) _engine.CurrentHp = _engine.MaxHp; RefreshAll(); }
+        set { _engine.MaxHp = Math.Max(1, value); if (_engine.CurrentHp > _engine.MaxHp) _engine.CurrentHp = _engine.MaxHp; SaveLayoutAndProfile(); RefreshAll(); }
     }
 
     public int CurrentHp
@@ -430,7 +648,7 @@ public sealed class MainViewModel : ObservableObject
     public int MaxMana
     {
         get => _engine.MaxMana;
-        set { _engine.MaxMana = Math.Max(1, value); if (_engine.CurrentMana > _engine.MaxMana) _engine.CurrentMana = _engine.MaxMana; RefreshAll(); }
+        set { _engine.MaxMana = Math.Max(1, value); if (_engine.CurrentMana > _engine.MaxMana) _engine.CurrentMana = _engine.MaxMana; SaveLayoutAndProfile(); RefreshAll(); }
     }
 
     public int CurrentMana
@@ -439,28 +657,57 @@ public sealed class MainViewModel : ObservableObject
         set { _engine.CurrentMana = Math.Clamp(value, -50, _engine.MaxMana); RefreshAll(); }
     }
 
+    public int PhysicalReductionPercent
+    {
+        get => _engine.PhysicalReductionPercent;
+        set { _engine.PhysicalReductionPercent = Math.Clamp(value, 0, 75); SaveLayoutAndProfile(); RefreshAll(); }
+    }
+
+    public int ElementalReductionPercent
+    {
+        get => _engine.ElementalReductionPercent;
+        set { _engine.ElementalReductionPercent = Math.Clamp(value, 0, 75); SaveLayoutAndProfile(); RefreshAll(); }
+    }
+
+    public int MagicalReductionPercent
+    {
+        get => _engine.MagicalReductionPercent;
+        set { _engine.MagicalReductionPercent = Math.Clamp(value, 0, 75); SaveLayoutAndProfile(); RefreshAll(); }
+    }
+
+    public int EffectivePR => _engine.EffectivePR;
+    public int EffectiveER => _engine.EffectiveER;
+    public int EffectiveMR => _engine.EffectiveMR;
+    public string FortressArmorBadge => _engine.HasTheFortress ? "+30% Fortress Active (75% cap)" : "Max 75% (PR/ER/MR)";
+
+    public int ProficiencyBonus
+    {
+        get => _engine.ProficiencyBonus;
+        set { _engine.ProficiencyBonus = Math.Clamp(value, 0, 15); SaveLayoutAndProfile(); RefreshAll(); }
+    }
+
     public int BaseSpeed
     {
         get => _engine.BaseSpeed;
-        set { _engine.BaseSpeed = Math.Clamp(value, 5, 120); RefreshAll(); }
+        set { _engine.BaseSpeed = Math.Clamp(value, 5, 120); SaveLayoutAndProfile(); RefreshAll(); }
     }
 
     public int BaseDodgeBonus
     {
         get => _engine.BaseDodgeBonus;
-        set { _engine.BaseDodgeBonus = Math.Clamp(value, -5, 30); RefreshAll(); }
+        set { _engine.BaseDodgeBonus = Math.Clamp(value, -5, 30); SaveLayoutAndProfile(); RefreshAll(); }
     }
 
     public int AttackModifier
     {
         get => _engine.AttackModifier;
-        set { _engine.AttackModifier = Math.Clamp(value, -5, 30); RefreshAll(); }
+        set { _engine.AttackModifier = Math.Clamp(value, -5, 30); SaveLayoutAndProfile(); RefreshAll(); }
     }
 
     public int SpellSaveDc
     {
         get => _engine.SpellSaveDc;
-        set { _engine.SpellSaveDc = Math.Clamp(value, 5, 40); RefreshAll(); }
+        set { _engine.SpellSaveDc = Math.Clamp(value, 5, 40); SaveLayoutAndProfile(); RefreshAll(); }
     }
 
     public bool UseHpForMana
@@ -500,120 +747,57 @@ public sealed class MainViewModel : ObservableObject
         set { if (SetProperty(ref _spellSearchText, value)) RefreshSpellbook(); }
     }
 
-    // === CREATOR / EDITOR PROPERTIES ===
-    public string EditorHeaderTitle => _editingAbilityId.HasValue
-        ? $"EDITING: {EditorName}"
-        : "CREATE NEW ATTACK OR SPELL";
+    // === BATTLE SYMPHONY INLINE EDITOR PROPERTIES ===
+    public bool IsSymphonyEditorOpen { get => _isSymphonyEditorOpen; set => SetProperty(ref _isSymphonyEditorOpen, value); }
+    public string SymphonyEditorTitle => _editingSymphonySpellId != null ? $"EDIT SYMPHONY SPELL: {SymName}" : "CREATE NEW BATTLE SYMPHONY SPELL";
+    public string SymphonySaveButtonText => _editingSymphonySpellId != null ? "Save Rule Changes" : "+ Add Symphony Spell";
+    public string SymphonyStoragePath => _symphonyService.StoragePath;
+    public int TotalSymphonySpellsCount => _symphonySpells.Count;
 
-    public string EditorSaveButtonText => _editingAbilityId.HasValue
-        ? "Save Changes"
-        : "+ Add to Maeve's Sheet";
+    public string SymName { get => _symName; set { if (SetProperty(ref _symName, value)) OnPropertyChanged(nameof(SymphonyEditorTitle)); } }
+    public int SymTier { get => _symTier; set => SetProperty(ref _symTier, Math.Clamp(value, 1, 5)); }
+    public int SymBassCost { get => _symBassCost; set => SetProperty(ref _symBassCost, Math.Clamp(value, 0, 5)); }
+    public int SymTempoCost { get => _symTempoCost; set => SetProperty(ref _symTempoCost, Math.Clamp(value, 0, 5)); }
+    public int SymTrebleCost { get => _symTrebleCost; set => SetProperty(ref _symTrebleCost, Math.Clamp(value, 0, 5)); }
+    public int SymManaCost { get => _symManaCost; set => SetProperty(ref _symManaCost, Math.Clamp(value, 0, 250)); }
+    public string SymActionType { get => _symActionType; set => SetProperty(ref _symActionType, value); }
+    public string SymRollFormula { get => _symRollFormula; set { if (SetProperty(ref _symRollFormula, value)) OnPropertyChanged(nameof(SymFormulaPreview)); } }
+    public string SymRollDamageType { get => _symRollDamageType; set => SetProperty(ref _symRollDamageType, value); }
+    public int SymDurationRounds { get => _symDurationRounds; set => SetProperty(ref _symDurationRounds, Math.Clamp(value, 0, 20)); }
+    public SymphonySpellMechanic SymMechanic { get => _symMechanic; set => SetProperty(ref _symMechanic, value); }
+    public string SymEffect { get => _symEffect; set => SetProperty(ref _symEffect, value); }
 
-    public string EditorName
+    public string SymFormulaPreview
     {
-        get => _editorName;
-        set { if (SetProperty(ref _editorName, value)) OnPropertyChanged(nameof(EditorHeaderTitle)); }
-    }
-
-    public AbilityCategory EditorCategory
-    {
-        get => _editorCategory;
-        set => SetProperty(ref _editorCategory, value);
-    }
-
-    public RollMode EditorRollMode
-    {
-        get => _editorRollMode;
-        set => SetProperty(ref _editorRollMode, value);
-    }
-
-    public int EditorAttackBonus
-    {
-        get => _editorAttackBonus;
-        set => SetProperty(ref _editorAttackBonus, Math.Clamp(value, -10, 40));
-    }
-
-    public int EditorSaveDc
-    {
-        get => _editorSaveDc;
-        set => SetProperty(ref _editorSaveDc, Math.Clamp(value, 5, 40));
-    }
-
-    public string EditorSaveAbility
-    {
-        get => _editorSaveAbility;
-        set => SetProperty(ref _editorSaveAbility, value);
-    }
-
-    public string EditorDamageFormula
-    {
-        get => _editorDamageFormula;
-        set
+        get
         {
-            if (SetProperty(ref _editorDamageFormula, value))
-                OnPropertyChanged(nameof(EditorFormulaPreview));
+            if (string.IsNullOrWhiteSpace(_symRollFormula)) return "No automatic dice roll on cast.";
+            var parsed = DiceExpressionParser.Parse(_symRollFormula);
+            return $"Roll: {parsed.NormalizedFormula} ({parsed.TotalDiceCount} dice) · Avg {parsed.ExpectedAverage:F1} · Max {parsed.MaxPossible}";
         }
     }
 
-    public string EditorDamageType
-    {
-        get => _editorDamageType;
-        set => SetProperty(ref _editorDamageType, value);
-    }
+    // === CREATOR / EDITOR PROPERTIES ===
+    public string EditorHeaderTitle => _editingAbilityId.HasValue ? $"EDITING: {EditorName}" : "CREATE NEW ATTACK OR SPELL";
+    public string EditorSaveButtonText => _editingAbilityId.HasValue ? "Save Changes" : "+ Add to Maeve's Sheet";
 
-    public int EditorCritMinRoll
-    {
-        get => _editorCritMinRoll;
-        set => SetProperty(ref _editorCritMinRoll, Math.Clamp(value, 2, 20));
-    }
-
-    public CriticalRule EditorCritRule
-    {
-        get => _editorCritRule;
-        set => SetProperty(ref _editorCritRule, value);
-    }
-
-    public string EditorRange
-    {
-        get => _editorRange;
-        set => SetProperty(ref _editorRange, value);
-    }
-
-    public int EditorManaCost
-    {
-        get => _editorManaCost;
-        set => SetProperty(ref _editorManaCost, Math.Clamp(value, 0, 250));
-    }
-
-    public string EditorActionType
-    {
-        get => _editorActionType;
-        set => SetProperty(ref _editorActionType, value);
-    }
-
-    public bool EditorScalesWithFlautaBuffs
-    {
-        get => _editorScalesWithFlautaBuffs;
-        set => SetProperty(ref _editorScalesWithFlautaBuffs, value);
-    }
-
-    public bool EditorUsesSpyFluteAmmo
-    {
-        get => _editorUsesSpyFluteAmmo;
-        set => SetProperty(ref _editorUsesSpyFluteAmmo, value);
-    }
-
-    public bool EditorExtraAttacksHalfBaseDice
-    {
-        get => _editorExtraAttacksHalfBaseDice;
-        set => SetProperty(ref _editorExtraAttacksHalfBaseDice, value);
-    }
-
-    public string EditorDescription
-    {
-        get => _editorDescription;
-        set => SetProperty(ref _editorDescription, value);
-    }
+    public string EditorName { get => _editorName; set { if (SetProperty(ref _editorName, value)) OnPropertyChanged(nameof(EditorHeaderTitle)); } }
+    public AbilityCategory EditorCategory { get => _editorCategory; set => SetProperty(ref _editorCategory, value); }
+    public RollMode EditorRollMode { get => _editorRollMode; set => SetProperty(ref _editorRollMode, value); }
+    public int EditorAttackBonus { get => _editorAttackBonus; set => SetProperty(ref _editorAttackBonus, Math.Clamp(value, -10, 40)); }
+    public int EditorSaveDc { get => _editorSaveDc; set => SetProperty(ref _editorSaveDc, Math.Clamp(value, 5, 40)); }
+    public string EditorSaveAbility { get => _editorSaveAbility; set => SetProperty(ref _editorSaveAbility, value); }
+    public string EditorDamageFormula { get => _editorDamageFormula; set { if (SetProperty(ref _editorDamageFormula, value)) OnPropertyChanged(nameof(EditorFormulaPreview)); } }
+    public string EditorDamageType { get => _editorDamageType; set => SetProperty(ref _editorDamageType, value); }
+    public int EditorCritMinRoll { get => _editorCritMinRoll; set => SetProperty(ref _editorCritMinRoll, Math.Clamp(value, 2, 20)); }
+    public CriticalRule EditorCritRule { get => _editorCritRule; set => SetProperty(ref _editorCritRule, value); }
+    public string EditorRange { get => _editorRange; set => SetProperty(ref _editorRange, value); }
+    public int EditorManaCost { get => _editorManaCost; set => SetProperty(ref _editorManaCost, Math.Clamp(value, 0, 250)); }
+    public string EditorActionType { get => _editorActionType; set => SetProperty(ref _editorActionType, value); }
+    public bool EditorScalesWithFlautaBuffs { get => _editorScalesWithFlautaBuffs; set => SetProperty(ref _editorScalesWithFlautaBuffs, value); }
+    public bool EditorUsesSpyFluteAmmo { get => _editorUsesSpyFluteAmmo; set => SetProperty(ref _editorUsesSpyFluteAmmo, value); }
+    public bool EditorExtraAttacksHalfBaseDice { get => _editorExtraAttacksHalfBaseDice; set => SetProperty(ref _editorExtraAttacksHalfBaseDice, value); }
+    public string EditorDescription { get => _editorDescription; set => SetProperty(ref _editorDescription, value); }
 
     public string EditorFormulaPreview
     {
@@ -626,8 +810,13 @@ public sealed class MainViewModel : ObservableObject
 
     public string LibraryStoragePath => _libraryService.StoragePath;
 
-    // === DERIVED HUD & STATUS PROPERTIES ===
+    // === LIVE HUD, TURN TIMERS & GRAND SOLO PROPERTIES ===
     public string TurnBannerLabel => _engine.TurnBannerLabel;
+    public string NextTurnButtonLabel => _engine.IsGrandSoloActive
+        ? (_engine.GrandSoloTurnNumber < 3 ? $"Next Solo Turn ({_engine.GrandSoloTurnNumber + 1}/3) »" : "Finish & Detonate »")
+        : "Next Turn »";
+    public string LastTurnTransitionBanner => _engine.LastTurnTransitionBanner;
+
     public bool IsGrandSoloActive => _engine.IsGrandSoloActive;
     public bool ShowGrandSoloBanner => _engine.IsGrandSoloActive || _engine.GrandSoloBankedDamage > 0;
     public int GrandSoloTurnNumber => _engine.GrandSoloTurnNumber;
@@ -635,6 +824,10 @@ public sealed class MainViewModel : ObservableObject
     public int GrandSoloBankedDarts => _engine.GrandSoloBankedDarts;
     public int GrandSoloBankedDice => _engine.GrandSoloBankedDice;
     public int GrandSoloBankedCrits => _engine.GrandSoloBankedCrits;
+
+    public string GrandSoloTurn1Summary => $"T1 (Cyan): {_engine.GrandSoloTurn1Count} hit · {_engine.GrandSoloTurn1Damage} dmg";
+    public string GrandSoloTurn2Summary => $"T2 (Pink): {_engine.GrandSoloTurn2Count} hit · {_engine.GrandSoloTurn2Damage} dmg";
+    public string GrandSoloTurn3Summary => $"T3 (Gold): {_engine.GrandSoloTurn3Count} hit · {_engine.GrandSoloTurn3Damage} dmg";
 
     public double HpPercent => _engine.MaxHp > 0 ? Math.Clamp((double)_engine.CurrentHp / _engine.MaxHp * 100.0, 0, 100) : 0;
     public double ManaPercent => _engine.MaxMana > 0 ? Math.Clamp((double)Math.Max(0, _engine.CurrentMana) / _engine.MaxMana * 100.0, 0, 100) : 0;
@@ -652,10 +845,9 @@ public sealed class MainViewModel : ObservableObject
     public int ActiveTempoStacks => _engine.ActiveTempoStacks;
     public int ActiveTrebleStacks => _engine.ActiveTrebleStacks;
     public int ActiveBassStacks => _engine.ActiveBassStacks;
-    public int ManualExtraAttacks => _engine.ManualExtraAttacks;
-    public int ExtraAttacksCount => _engine.ExtraAttacksCount;
+    public int FullAttacksPerAction => _engine.FullAttacksPerAction;
+    public int HalfExtraAttacksPerAction => _engine.HalfExtraAttacksPerAction;
     public int EffectiveDartsPerAction => _engine.EffectiveDartsPerAction;
-    public int ExtraThunderDicePerDart => _engine.ExtraThunderDicePerDart;
 
     public string TempoBuffSummary => $"+{ActiveTempoStacks * 2} Extra Attacks (50% base)";
     public string TrebleBuffSummary => $"+{ActiveTrebleStacks * 4}d6 Thunder / hit";
@@ -666,8 +858,8 @@ public sealed class MainViewModel : ObservableObject
     public int QuagmireMaintenanceCost => _engine.QuagmireMaintenanceCost;
     public string QuagmireToggleLabel => _engine.QuagmireActive ? $"ACTIVE · Rd {_engine.QuagmireRoundsActive}" : "OFF";
     public string QuagmirePresetLabel => _engine.QuagmirePreset == QuagmireCostPreset.OfficialDmGuide
-        ? "DM Guide (21M / 2M)"
-        : "Combo Sheet (30M / 5M)";
+        ? "21M / 2M (DM Guide)"
+        : "30M / 5M (Combo)";
 
     public bool HasSharpNote => _engine.HasSharpNote;
     public bool HasFlashStep => _engine.HasFlashStep;
@@ -676,8 +868,6 @@ public sealed class MainViewModel : ObservableObject
     public bool HasTheFortress => _engine.HasTheFortress;
 
     public int TotalNotesBanked => _engine.Notes.Count;
-    public int TempoCount => _engine.TempoCount;
-    public bool CanTriggerGrandSoloWithNotes => _engine.TempoCount >= 5;
     public bool BassTriggerUsed => _engine.BassTriggerUsed;
     public bool TempoTriggerUsed => _engine.TempoTriggerUsed;
     public bool TrebleTriggerUsed => _engine.TrebleTriggerUsed;
@@ -688,30 +878,29 @@ public sealed class MainViewModel : ObservableObject
 
     // Volley Launcher Live Readouts
     public string SelectedVolleyAbilityName => GetSelectedVolleyAbility()?.Name ?? "Spy Flute Dart";
-    public string VolleyButtonLabel => $"⚡ Roll {EffectiveDartsPerAction} Attacks ({_engine.PreviewVolleyTotalDice}d6)";
-    public string GrandSoloBarrageButtonLabel =>
-        $"★ Grand Solo 3×{EffectiveDartsPerAction} = {_engine.PreviewGrandSoloThreeTurnDarts} Attacks ({_engine.PreviewGrandSoloThreeTurnDice}d6)";
+    public string VolleyButtonLabel =>
+        $"⚡ Roll Volley: {EffectiveDartsPerAction} Atk ({FullAttacksPerAction} Full + {HalfExtraAttacksPerAction} × 50% · {_engine.PreviewVolleyTotalDice}d6)";
     public string VolleyMathPreview =>
-        $"1st: {_engine.PreviewPrimaryDartDice}d6  |  Extra ×{Math.Max(0, EffectiveDartsPerAction - 1)}: {_engine.PreviewExtraDartDice}d6  ·  Avg {_engine.PreviewVolleyAverageDamage:F0} · Max {_engine.PreviewVolleyMaxDamage}  (3-Turn Max: {_engine.PreviewGrandSoloThreeTurnDice * 6})";
+        $"100% Full ({FullAttacksPerAction}): {_engine.PreviewPrimaryDartDice}d6  |  50% Extra ({HalfExtraAttacksPerAction}): {_engine.PreviewExtraDartDice}d6  ·  Avg {_engine.PreviewVolleyAverageDamage:F0} · Max {_engine.PreviewVolleyMaxDamage}";
 
-    // Roll Squares Summary Header
+    // Dynamic Roll Board Totals (recalculated live whenever ANY missed square is deleted!)
     public bool HasRollSquares => RollSquares.Count > 0;
-    public string RollBatchTitle => _engine.LastRollBatch == null
-        ? "Click any attack's die button or roll a multi-attack volley to see each Roll & Damage square here."
-        : $"{_engine.LastRollBatch.SourceName}  ·  {_engine.LastRollBatch.AttackCount} Roll(s)  ·  {_engine.LastRollBatch.TotalDice} Dice";
+    public string RollBatchTitle => RollSquares.Count == 0
+        ? "Roll attacks, spells, or saves — click × on any missed roll to subtract it from all totals."
+        : $"{_engine.LastRollBatch?.SourceName ?? "Roll Board"}  ·  {RollSquares.Count} Roll(s)  ·  {_engine.BoardTotalDice} Dice  (Click × on misses to subtract)";
 
-    public int RollBatchTotalDamage => _engine.LastRollBatch?.TotalDamage ?? 0;
-    public int RollBatchTotalThunder => _engine.LastRollBatch?.TotalThunder ?? 0;
-    public int RollBatchCrits => _engine.LastRollBatch?.CritsCount ?? 0;
-    public int RollBatchSiphonHeal => _engine.LastRollBatch?.HarmonicSiphonHeal ?? 0;
+    public int RollBatchTotalDamage => _engine.BoardTotalDamage;
+    public int RollBatchTotalThunder => _engine.BoardTotalThunder;
+    public int RollBatchCrits => _engine.BoardTotalCrits;
+    public int RollBatchSiphonHeal => _engine.BoardHarmonicSiphonHeal;
 
     public string HarmonicSiphonButtonText
     {
         get
         {
             if (!_engine.QuagmireActive) return "♥ Siphon (Zone Off)";
-            if (_engine.HarmonicSiphonUsedThisTurn) return "♥ Siphon Used";
-            if (_engine.LastEligibleSiphonHeal > 0) return $"♥ Siphon +{_engine.LastEligibleSiphonHeal} HP";
+            if (_engine.HarmonicSiphonUsedThisTurn) return "♥ Siphon Used (1/Turn)";
+            if (_engine.BoardHarmonicSiphonHeal > 0) return $"♥ Siphon +{_engine.BoardHarmonicSiphonHeal} HP";
             int avg = (int)Math.Floor(_engine.ExtraThunderDicePerDart * 3.5 / 2.0);
             return avg > 0 ? $"♥ Siphon ~+{avg} HP" : "♥ Siphon";
         }
@@ -719,7 +908,7 @@ public sealed class MainViewModel : ObservableObject
 
     public bool CanApplyHarmonicSiphon => _engine.QuagmireActive && !_engine.HarmonicSiphonUsedThisTurn;
     public string CastableSpellsCountLabel =>
-        $"{BattleSymphonyCatalog.AllSpells.Count(s => _engine.CanCastSymphonySpell(s))} of {BattleSymphonyCatalog.AllSpells.Count} castable with current notes";
+        $"{_symphonySpells.Count(s => _engine.CanCastSymphonySpell(s))} of {_symphonySpells.Count} castable now";
 
     public string BuffFlautaBreakdown => MaeveSpellCatalog.BuffFlautaCostBreakdown;
     public string[] BuffFlautaDrawbacks => MaeveSpellCatalog.BuffFlautaDrawbacks;
@@ -727,7 +916,120 @@ public sealed class MainViewModel : ObservableObject
     public string[] QuagmireEffects => MaeveSpellCatalog.QuagmireEffects;
     public string[] QuagmireDrawbacks => MaeveSpellCatalog.QuagmireDrawbacks;
 
-    // === INTERNAL HELPERS ===
+    // === HELPER METHODS ===
+
+    internal void ExecuteRollSave(AbilityStatKind stat)
+    {
+        _engine.RollSavingThrow(stat);
+        RefreshAll();
+    }
+
+    internal void ExecuteRollCheck(AbilityStatKind stat)
+    {
+        _engine.RollAbilityCheck(stat);
+        RefreshAll();
+    }
+
+    internal void OnStatsOrProfileChanged()
+    {
+        SaveLayoutAndProfile();
+        RefreshAll();
+    }
+
+    private void SaveLayoutAndProfile()
+    {
+        _layoutConfig.Profile = _engine.ExportProfile();
+        _layoutService.Save(_layoutConfig);
+    }
+
+    private void MoveLeftWidget(string key, int direction)
+    {
+        var visibleKeys = _layoutConfig.LeftWidgetOrder.Where(k => !_layoutConfig.HiddenLeftWidgets.Contains(k)).ToList();
+        int visIdx = visibleKeys.IndexOf(key);
+        int targetVisIdx = visIdx + direction;
+        if (visIdx < 0 || targetVisIdx < 0 || targetVisIdx >= visibleKeys.Count) return;
+
+        string swapKey = visibleKeys[targetVisIdx];
+        int i1 = _layoutConfig.LeftWidgetOrder.IndexOf(key);
+        int i2 = _layoutConfig.LeftWidgetOrder.IndexOf(swapKey);
+        if (i1 >= 0 && i2 >= 0)
+        {
+            (_layoutConfig.LeftWidgetOrder[i1], _layoutConfig.LeftWidgetOrder[i2]) =
+                (_layoutConfig.LeftWidgetOrder[i2], _layoutConfig.LeftWidgetOrder[i1]);
+            SaveLayoutAndProfile();
+            RebuildLeftWidgets();
+        }
+    }
+
+    private void HideLeftWidget(string key)
+    {
+        if (!_layoutConfig.HiddenLeftWidgets.Contains(key))
+        {
+            _layoutConfig.HiddenLeftWidgets.Add(key);
+            SaveLayoutAndProfile();
+            RebuildLeftWidgets();
+        }
+    }
+
+    private void RestoreLeftWidget(string key)
+    {
+        if (_layoutConfig.HiddenLeftWidgets.Remove(key))
+        {
+            SaveLayoutAndProfile();
+            RebuildLeftWidgets();
+        }
+    }
+
+    private void ExecuteResetLayout()
+    {
+        _layoutConfig.LeftColumnWidth = 355;
+        _layoutConfig.AttacksColumnWidth = 385;
+        _layoutConfig.RollSquareWidth = 200;
+        _layoutConfig.LeftWidgetOrder = [.. LeftWidgetKeys.DefaultOrder];
+        _layoutConfig.HiddenLeftWidgets.Clear();
+        SaveLayoutAndProfile();
+        RebuildLeftWidgets();
+        OnPropertyChanged(nameof(LeftColumnWidth));
+        OnPropertyChanged(nameof(LeftColumnGridLength));
+        OnPropertyChanged(nameof(AttacksColumnWidth));
+        OnPropertyChanged(nameof(AttacksColumnGridLength));
+        OnPropertyChanged(nameof(RollSquareWidth));
+    }
+
+    private void RebuildLeftWidgets()
+    {
+        var visible = _layoutConfig.LeftWidgetOrder.Where(k => !_layoutConfig.HiddenLeftWidgets.Contains(k)).ToList();
+        VisibleLeftWidgets.Clear();
+        for (int i = 0; i < visible.Count; i++)
+        {
+            string key = visible[i];
+            VisibleLeftWidgets.Add(new LeftWidgetHostViewModel
+            {
+                WidgetKey = key,
+                DisplayName = LeftWidgetKeys.GetDisplayName(key),
+                Owner = this,
+                CanMoveUp = i > 0,
+                CanMoveDown = i < visible.Count - 1,
+                MoveUpCommand = new RelayCommand(() => MoveLeftWidget(key, -1)),
+                MoveDownCommand = new RelayCommand(() => MoveLeftWidget(key, +1)),
+                HideCommand = new RelayCommand(() => HideLeftWidget(key))
+            });
+        }
+
+        HiddenLeftWidgets.Clear();
+        foreach (string key in _layoutConfig.HiddenLeftWidgets)
+        {
+            string captured = key;
+            HiddenLeftWidgets.Add(new HiddenWidgetItem
+            {
+                WidgetKey = captured,
+                DisplayName = LeftWidgetKeys.GetDisplayName(captured),
+                RestoreCommand = new RelayCommand(() => RestoreLeftWidget(captured))
+            });
+        }
+
+        OnPropertyChanged(nameof(HasHiddenWidgets));
+    }
 
     private CustomAbility? GetSelectedVolleyAbility() =>
         _abilities.FirstOrDefault(a => a.Id == _selectedVolleyAbilityId) ?? _abilities.FirstOrDefault();
@@ -808,7 +1110,7 @@ public sealed class MainViewModel : ObservableObject
                 existing.UsesSpyFluteAmmo = EditorUsesSpyFluteAmmo;
                 existing.ExtraAttacksHalfBaseDice = EditorExtraAttacksHalfBaseDice;
                 existing.Description = EditorDescription.Trim();
-                _engine.AddLog(LogCategory.Info, $"Updated ability: {existing.Name} ({existing.DamageFormula}).");
+                _engine.AddLog(LogCategory.Info, $"Updated: {existing.Name} ({existing.DamageFormula}).");
             }
         }
         else
@@ -835,7 +1137,7 @@ public sealed class MainViewModel : ObservableObject
             };
             _abilities.Add(created);
             _selectedVolleyAbilityId = created.Id;
-            _engine.AddLog(LogCategory.Info, $"Added new {created.Category}: {created.Name} ({created.DamageFormula}).");
+            _engine.AddLog(LogCategory.Info, $"Added {created.Category}: {created.Name} ({created.DamageFormula}).");
         }
 
         _libraryService.Save(_abilities);
@@ -846,6 +1148,15 @@ public sealed class MainViewModel : ObservableObject
 
     public void RefreshAll()
     {
+        if (VisibleLeftWidgets.Count == 0 && HiddenLeftWidgets.Count == 0)
+        {
+            RebuildLeftWidgets();
+        }
+
+        // 6 Ability Stats & Saving Throws
+        StatRows.Clear();
+        foreach (var st in _engine.AbilityStats) StatRows.Add(new AbilityStatViewModel(this, st));
+
         // 5 Note Slots
         NoteSlots.Clear();
         for (int i = 0; i < CombatEngine.MaxBankedNotes; i++)
@@ -873,10 +1184,15 @@ public sealed class MainViewModel : ObservableObject
         for (int i = 1; i <= CombatEngine.SpyFluteMaxAmmo; i++)
             AmmoChambers.Add(new AmmoChamberItem { Index = i, IsLoaded = i <= _engine.SpyFluteAmmo });
 
-        // Visual Buff Stack Pips (4 pips each)
+        // FIXED: ALL 3 Buff Flauta Cards have 4 visual bars!
         FillPips(TempoPips, _engine.ActiveTempoStacks, 4);
         FillPips(TreblePips, _engine.ActiveTrebleStacks, 4);
-        FillPips(BassPips, _engine.ActiveBassStacks, 3);
+        FillPips(BassPips, _engine.ActiveBassStacks, 4);
+
+        // Individual Per-Stack 4-Turn Duration Chips
+        FillTimerChips(TempoTimerChips, _engine.TempoStacks);
+        FillTimerChips(TrebleTimerChips, _engine.TrebleStacks);
+        FillTimerChips(BassTimerChips, _engine.BassStacks);
 
         // Expandable Attacks & Spells Rows
         AbilityRows.Clear();
@@ -885,18 +1201,14 @@ public sealed class MainViewModel : ObservableObject
             var captured = ab;
             string effDmg = ab.DamageFormula;
             if (ab.ScalesWithFlautaBuffs && _engine.ExtraThunderDicePerDart > 0)
-            {
                 effDmg = $"{ab.DamageFormula} + {_engine.ExtraThunderDicePerDart}d6⚡";
-            }
 
-            string effCrit = ab.CritLabel;
-            if (ab.ScalesWithFlautaBuffs && _engine.IsGrandSoloActive)
-            {
-                effCrit = "18–20 (Max · Adv)";
-            }
+            string effCrit = ab.ScalesWithFlautaBuffs && _engine.IsGrandSoloActive
+                ? "18–20 (Max · Adv)"
+                : ab.CritLabel;
 
             bool showVolley = ab.ScalesWithFlautaBuffs && _engine.EffectiveDartsPerAction > 1;
-            var row = new AbilityRowViewModel
+            AbilityRows.Add(new AbilityRowViewModel
             {
                 Ability = captured,
                 EffectiveDamageText = effDmg,
@@ -908,19 +1220,18 @@ public sealed class MainViewModel : ObservableObject
                 RollOneCommand = new RelayCommand(() =>
                 {
                     _selectedVolleyAbilityId = captured.Id;
-                    _engine.RollCustomAbility(captured, overrideAttackCount: 1, ignoreAmmo: false);
+                    _engine.RollCustomAbility(captured, overrideFullCount: 1, overrideHalfCount: 0);
                     RefreshAll();
                 }),
                 RollVolleyCommand = new RelayCommand(() =>
                 {
                     _selectedVolleyAbilityId = captured.Id;
-                    _engine.RollCustomAbility(captured, overrideAttackCount: _engine.EffectiveDartsPerAction, ignoreAmmo: false);
+                    _engine.RollCustomAbility(captured);
                     RefreshAll();
                 }),
                 ToggleExpandCommand = new RelayCommand(() =>
                 {
-                    if (!_expandedAbilityIds.Add(captured.Id))
-                        _expandedAbilityIds.Remove(captured.Id);
+                    if (!_expandedAbilityIds.Add(captured.Id)) _expandedAbilityIds.Remove(captured.Id);
                     RefreshAll();
                 }),
                 SelectForVolleyCommand = new RelayCommand(() =>
@@ -946,15 +1257,13 @@ public sealed class MainViewModel : ObservableObject
                     _libraryService.Save(_abilities);
                     RefreshAll();
                 })
-            };
-            AbilityRows.Add(row);
+            });
         }
 
         // Roll Squares
         RollSquares.Clear();
         foreach (var sq in _engine.RollSquares) RollSquares.Add(sq);
 
-        // Active Buffs, Drawbacks, Combat Log
         ActiveBuffs.Clear();
         foreach (var b in _engine.ActiveBuffs) ActiveBuffs.Add(b);
 
@@ -968,6 +1277,23 @@ public sealed class MainViewModel : ObservableObject
         OnPropertyChanged(string.Empty);
     }
 
+    private void FillTimerChips(ObservableCollection<BuffTimerChipViewModel> target, IReadOnlyList<ActiveBuff> stacks)
+    {
+        target.Clear();
+        foreach (var b in stacks)
+        {
+            var id = b.Id;
+            target.Add(new BuffTimerChipViewModel
+            {
+                BuffId = id,
+                StackNumber = b.StackNumber,
+                RemainingRounds = b.RemainingRounds,
+                JustCastThisTurn = b.JustCastThisTurn,
+                RemoveCommand = new RelayCommand(() => { _engine.RemoveBuffById(id); RefreshAll(); })
+            });
+        }
+    }
+
     private static void FillPips(ObservableCollection<StackPipItem> target, int count, int totalSlots)
     {
         target.Clear();
@@ -976,12 +1302,108 @@ public sealed class MainViewModel : ObservableObject
             target.Add(new StackPipItem { Index = i, IsActive = i <= count });
     }
 
+    private void OpenNewSymphonyEditor()
+    {
+        _editingSymphonySpellId = null;
+        SymName = "";
+        SymTier = 1;
+        SymBassCost = 0;
+        SymTempoCost = 1;
+        SymTrebleCost = 0;
+        SymManaCost = 1;
+        SymActionType = "Bonus Action";
+        SymRollFormula = "";
+        SymRollDamageType = "Thunder";
+        SymDurationRounds = 1;
+        SymMechanic = SymphonySpellMechanic.Standard;
+        SymEffect = "";
+        IsSymphonyEditorOpen = true;
+        OnPropertyChanged(nameof(SymphonyEditorTitle));
+        OnPropertyChanged(nameof(SymphonySaveButtonText));
+    }
+
+    private void LoadSymphonySpellIntoEditor(SymphonySpell spell)
+    {
+        _editingSymphonySpellId = spell.Id;
+        SymName = spell.Name;
+        SymTier = spell.Tier;
+        SymBassCost = spell.BassCost;
+        SymTempoCost = spell.TempoCost;
+        SymTrebleCost = spell.TrebleCost;
+        SymManaCost = spell.ManaCost;
+        SymActionType = spell.ActionType;
+        SymRollFormula = spell.RollFormula;
+        SymRollDamageType = spell.RollDamageType;
+        SymDurationRounds = spell.BuffDurationRounds;
+        SymMechanic = spell.Mechanic;
+        SymEffect = spell.Effect;
+        IsSymphonyEditorOpen = true;
+        OnPropertyChanged(nameof(SymphonyEditorTitle));
+        OnPropertyChanged(nameof(SymphonySaveButtonText));
+    }
+
+    private void SaveSymphonyEditor()
+    {
+        string cleanName = string.IsNullOrWhiteSpace(SymName) ? "Custom Symphony Spell" : SymName.Trim();
+        string cleanFormula = string.IsNullOrWhiteSpace(SymRollFormula)
+            ? string.Empty
+            : DiceExpressionParser.Parse(SymRollFormula).NormalizedFormula;
+
+        if (_editingSymphonySpellId != null)
+        {
+            var existing = _symphonySpells.FirstOrDefault(s => s.Id == _editingSymphonySpellId);
+            if (existing != null)
+            {
+                existing.Name = cleanName;
+                existing.Tier = SymTier;
+                existing.TierTitle = SymphonySpell.GetTierTitle(SymTier);
+                existing.BassCost = SymBassCost;
+                existing.TempoCost = SymTempoCost;
+                existing.TrebleCost = SymTrebleCost;
+                existing.ManaCost = SymManaCost;
+                existing.ActionType = SymActionType;
+                existing.RollFormula = cleanFormula;
+                existing.RollDamageType = string.IsNullOrWhiteSpace(SymRollDamageType) ? "Thunder" : SymRollDamageType.Trim();
+                existing.BuffDurationRounds = SymDurationRounds;
+                existing.Mechanic = SymMechanic;
+                existing.Effect = SymEffect.Trim();
+                _engine.AddLog(LogCategory.Info, $"Updated Battle Symphony spell: {existing.Name} ({existing.NoteCostSummary}, {existing.ManaCost}M).");
+            }
+        }
+        else
+        {
+            var created = new SymphonySpell
+            {
+                Id = Guid.NewGuid().ToString("N"),
+                Name = cleanName,
+                Tier = SymTier,
+                TierTitle = SymphonySpell.GetTierTitle(SymTier),
+                BassCost = SymBassCost,
+                TempoCost = SymTempoCost,
+                TrebleCost = SymTrebleCost,
+                ManaCost = SymManaCost,
+                ActionType = SymActionType,
+                RollFormula = cleanFormula,
+                RollDamageType = string.IsNullOrWhiteSpace(SymRollDamageType) ? "Thunder" : SymRollDamageType.Trim(),
+                BuffDurationRounds = SymDurationRounds,
+                Mechanic = SymMechanic,
+                Effect = SymEffect.Trim()
+            };
+            _symphonySpells.Add(created);
+            _engine.AddLog(LogCategory.Info, $"Added Battle Symphony spell: {created.Name} ({created.NoteCostSummary}, {created.ManaCost}M).");
+        }
+
+        _symphonyService.Save(_symphonySpells);
+        IsSymphonyEditorOpen = false;
+        RefreshAll();
+    }
+
     private void RefreshSpellbook()
     {
         FilteredSymphonySpells.Clear();
         string query = _spellSearchText.Trim();
 
-        foreach (var spell in BattleSymphonyCatalog.AllSpells)
+        foreach (var spell in _symphonySpells.OrderBy(s => s.Tier))
         {
             bool canCast = _engine.CanCastSymphonySpell(spell);
             if (_selectedTierFilter == -1 && !canCast) continue;
@@ -1005,12 +1427,33 @@ public sealed class MainViewModel : ObservableObject
                 CanCastNow = canCast,
                 CastCommand = new RelayCommand(() =>
                 {
-                    _engine.CastSymphonySpell(captured);
+                    bool ok = _engine.CastSymphonySpell(captured);
+                    if (ok && captured.Mechanic == SymphonySpellMechanic.GrandSolo)
+                    {
+                        SelectedTabIndex = 0;
+                    }
+                    RefreshAll();
+                }),
+                EditCommand = new RelayCommand(() => LoadSymphonySpellIntoEditor(captured)),
+                DuplicateCommand = new RelayCommand(() =>
+                {
+                    var copy = captured.Clone();
+                    copy.Id = Guid.NewGuid().ToString("N");
+                    copy.Name = $"{captured.Name} (Copy)";
+                    _symphonySpells.Add(copy);
+                    _symphonyService.Save(_symphonySpells);
+                    RefreshAll();
+                }),
+                DeleteCommand = new RelayCommand(() =>
+                {
+                    _symphonySpells.RemoveAll(s => s.Id == captured.Id);
+                    _symphonyService.Save(_symphonySpells);
                     RefreshAll();
                 })
             });
         }
 
         OnPropertyChanged(nameof(CastableSpellsCountLabel));
+        OnPropertyChanged(nameof(TotalSymphonySpellsCount));
     }
 }

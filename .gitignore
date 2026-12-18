@@ -22,6 +22,8 @@ bld/
 
 ## App local runtime files
 maeve_library.json
+maeve_layout.json
+maeve_symphony.json
 
 ## OS / Editor
 .DS_Store
