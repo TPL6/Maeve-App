@@ -1,0 +1,29 @@
+## Visual Studio & .NET
+.vs/
+bin/
+obj/
+out/
+*.user
+*.suo
+*.userosscache
+*.sln.docstates
+*.cache
+*.log
+*.nupkg
+*.snupkg
+TestResults/
+[Dd]ebug/
+[Rr]elease/
+x64/
+x86/
+bld/
+[Bb]in/
+[Oo]bj/
+
+## App local runtime files
+maeve_library.json
+
+## OS / Editor
+.DS_Store
+Thumbs.db
+desktop.ini
