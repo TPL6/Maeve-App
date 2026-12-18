@@ -2,6 +2,12 @@
 
 A C# WPF (.NET 9) desktop companion built in Visual Studio for **Maeve** (Fracture TTRPG), featuring her Battle Symphony system, signature spells, visual buff stackers, multi-dart Grand Solo roller (`186d6`), and a built-in no-code Attack & Spell Creator.
 
+## Download Executable (Windows x64)
+
+Download the standalone single-file executable from the [**Latest Release (v1.0.0)**](https://github.com/TPL6/Maeve-App/releases/latest):
+
+- **`MaeveBattleSymphony.exe`** — self-contained Windows 10/11 (x64) executable. No `.NET` runtime installation required — just download and double-click to run. Custom attacks and spells auto-save to `maeve_library.json` in the same folder.
+
 ## Features
 
 - **Permanent Left Vitals Hub**: Life (HP) with quick steppers and one-click **Harmonic Siphon** heal, Mana with **Force of Will (1 HP = 1 Mana)** toggle, clickable **Dodge** roll, Speed / Attack+ / Save DC, Action Economy pills, **Spy Flute** 8-dart chamber, and **The Composer's Ear** 5-Note Bank (`1d6` roll + once-per-turn action triggers).
