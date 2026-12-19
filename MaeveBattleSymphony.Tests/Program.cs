@@ -283,6 +283,25 @@ try
     vm.SymEffect = "Custom DM homebrew chord.";
     vm.SaveSymphonySpellCommand.Execute(null);
     Assert(vm.TotalSymphonySpellsCount == 26, "Created new custom Battle Symphony spell (26 total)");
+
+    // 9. Delete confirmation dialog prevents accidental Battle Symphony deletion!
+    bool allowDelete = false;
+    var safeVm = new MainViewModel(
+        new CombatEngine(new DiceService(42)),
+        new AbilityLibraryService(testLib),
+        new LayoutPersistenceService(testLayout),
+        new SymphonyLibraryService(testSym),
+        (_, _) => allowDelete);
+
+    int beforeCount = safeVm.TotalSymphonySpellsCount;
+    var novaItem = safeVm.FilteredSymphonySpells.First(s => s.Spell.Name == "Harmonic Nova");
+    novaItem.DeleteCommand.Execute(null); // User clicks "No"
+    Assert(safeVm.TotalSymphonySpellsCount == beforeCount, "Clicking 'No' on delete confirmation keeps Battle Symphony spell safe");
+
+    allowDelete = true;
+    novaItem = safeVm.FilteredSymphonySpells.First(s => s.Spell.Name == "Harmonic Nova");
+    novaItem.DeleteCommand.Execute(null); // User clicks "Yes"
+    Assert(safeVm.TotalSymphonySpellsCount == beforeCount - 1, "Clicking 'Yes' on delete confirmation removes Battle Symphony spell");
 }
 finally
 {

@@ -179,6 +179,7 @@ public sealed class MainViewModel : ObservableObject
     private readonly AbilityLibraryService _libraryService;
     private readonly LayoutPersistenceService _layoutService;
     private readonly SymphonyLibraryService _symphonyService;
+    private readonly Func<string, string, bool> _confirmAction;
     private readonly LayoutConfig _layoutConfig;
     private readonly List<CustomAbility> _abilities = [];
     private readonly List<SymphonySpell> _symphonySpells = [];
@@ -228,16 +229,22 @@ public sealed class MainViewModel : ObservableObject
     private bool _editorExtraAttacksHalfBaseDice = true;
     private string _editorDescription = string.Empty;
 
-    public MainViewModel() : this(new CombatEngine(), new AbilityLibraryService(), new LayoutPersistenceService(), new SymphonyLibraryService())
+    public MainViewModel() : this(new CombatEngine(), new AbilityLibraryService(), new LayoutPersistenceService(), new SymphonyLibraryService(), null)
     {
     }
 
-    public MainViewModel(CombatEngine engine, AbilityLibraryService libraryService, LayoutPersistenceService? layoutService = null, SymphonyLibraryService? symphonyService = null)
+    public MainViewModel(
+        CombatEngine engine,
+        AbilityLibraryService libraryService,
+        LayoutPersistenceService? layoutService = null,
+        SymphonyLibraryService? symphonyService = null,
+        Func<string, string, bool>? confirmAction = null)
     {
         _engine = engine;
         _libraryService = libraryService;
         _layoutService = layoutService ?? new LayoutPersistenceService();
         _symphonyService = symphonyService ?? new SymphonyLibraryService();
+        _confirmAction = confirmAction ?? DefaultConfirmDialog;
         _layoutConfig = _layoutService.LoadOrCreateDefault();
 
         _engine.LoadProfile(_layoutConfig.Profile);
@@ -406,6 +413,9 @@ public sealed class MainViewModel : ObservableObject
         });
         ResetLibraryDefaultsCommand = new RelayCommand(() =>
         {
+            if (!_confirmAction("Restore Default Attacks & Spells", "Are you sure you want to restore the default attacks and spells?\n\nAny custom attacks or edits will be overwritten."))
+                return;
+
             _abilities.Clear();
             _abilities.AddRange(AbilityLibraryService.CreateDefaultMaeveAbilities());
             _libraryService.Save(_abilities);
@@ -422,6 +432,9 @@ public sealed class MainViewModel : ObservableObject
         CancelSymphonyEditorCommand = new RelayCommand(() => { IsSymphonyEditorOpen = false; });
         RestoreSymphonyDefaultsCommand = new RelayCommand(() =>
         {
+            if (!_confirmAction("Restore Default Battle Symphony", "Are you sure you want to restore the default 25 Battle Symphony spells?\n\nAny custom edits or added spells will be overwritten."))
+                return;
+
             _symphonySpells.Clear();
             _symphonySpells.AddRange(BattleSymphonyCatalog.CreateDefaults());
             _symphonyService.Save(_symphonySpells);
@@ -918,6 +931,9 @@ public sealed class MainViewModel : ObservableObject
 
     // === HELPER METHODS ===
 
+    private static bool DefaultConfirmDialog(string title, string message) =>
+        MessageBox.Show(message, title, MessageBoxButton.YesNo, MessageBoxImage.Warning, MessageBoxResult.No) == MessageBoxResult.Yes;
+
     internal void ExecuteRollSave(AbilityStatKind stat)
     {
         _engine.RollSavingThrow(stat);
@@ -1251,10 +1267,14 @@ public sealed class MainViewModel : ObservableObject
                 }),
                 DeleteCommand = new RelayCommand(() =>
                 {
+                    if (!_confirmAction("Delete Attack / Spell", $"Are you sure you want to delete '{captured.Name}'?"))
+                        return;
+
                     _abilities.RemoveAll(a => a.Id == captured.Id);
                     if (_selectedVolleyAbilityId == captured.Id)
                         _selectedVolleyAbilityId = _abilities.FirstOrDefault()?.Id ?? Guid.Empty;
                     _libraryService.Save(_abilities);
+                    _engine.AddLog(LogCategory.Info, $"Deleted '{captured.Name}'.");
                     RefreshAll();
                 })
             });
@@ -1446,8 +1466,17 @@ public sealed class MainViewModel : ObservableObject
                 }),
                 DeleteCommand = new RelayCommand(() =>
                 {
+                    if (!_confirmAction("Delete Battle Symphony Spell", $"Are you sure you want to delete '{captured.Name}' from Battle Symphony?"))
+                        return;
+
                     _symphonySpells.RemoveAll(s => s.Id == captured.Id);
+                    if (_editingSymphonySpellId == captured.Id)
+                    {
+                        IsSymphonyEditorOpen = false;
+                        _editingSymphonySpellId = null;
+                    }
                     _symphonyService.Save(_symphonySpells);
+                    _engine.AddLog(LogCategory.Info, $"Deleted Battle Symphony spell: {captured.Name}.");
                     RefreshAll();
                 })
             });
