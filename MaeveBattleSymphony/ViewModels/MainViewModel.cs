@@ -104,6 +104,117 @@ public sealed class AbilityStatViewModel : ObservableObject
     public ICommand RollCheckCommand { get; }
 }
 
+public sealed class SkillRowViewModel : ObservableObject
+{
+    private readonly MainViewModel _owner;
+    private readonly SkillEntry _entry;
+    private readonly int _abilityMod;
+
+    public SkillRowViewModel(MainViewModel owner, SkillEntry entry, int abilityMod)
+    {
+        _owner = owner;
+        _entry = entry;
+        _abilityMod = abilityMod;
+        RollSkillCommand = new RelayCommand(() => _owner.ExecuteRollSkill(_entry));
+        CycleProficiencyCommand = new RelayCommand(() =>
+        {
+            Proficiency = Proficiency switch
+            {
+                SkillProficiencyLevel.No => SkillProficiencyLevel.Yes,
+                SkillProficiencyLevel.Yes => SkillProficiencyLevel.Expertise,
+                _ => SkillProficiencyLevel.No
+            };
+        });
+        ClearMiscBonusCommand = new RelayCommand(() =>
+        {
+            if (_entry.ExtraBonus != 0)
+            {
+                _entry.ExtraBonus = 0;
+                _owner.OnStatsOrProfileChanged();
+            }
+        });
+    }
+
+    public string Name => _entry.Name;
+    public AbilityStatKind Ability => _entry.Ability;
+    public string AbilityShort => _entry.Ability switch
+    {
+        AbilityStatKind.STR => "Str",
+        AbilityStatKind.DEX => "Dex",
+        AbilityStatKind.CON => "Con",
+        AbilityStatKind.INT => "Int",
+        AbilityStatKind.WIS => "Wis",
+        AbilityStatKind.CHA => "Cha",
+        _ => _entry.Ability.ToString()
+    };
+
+    public SkillProficiencyLevel Proficiency
+    {
+        get => _entry.Proficiency;
+        set
+        {
+            if (_entry.Proficiency != value)
+            {
+                _entry.Proficiency = value;
+                _owner.OnStatsOrProfileChanged();
+            }
+        }
+    }
+
+    public bool IsProficient => _entry.Proficiency == SkillProficiencyLevel.Yes;
+    public bool IsExpertise => _entry.Proficiency == SkillProficiencyLevel.Expertise;
+    public bool HasExtraBonus => _entry.ExtraBonus != 0;
+
+    public int TotalBonus => _entry.GetTotalBonus(_abilityMod, _owner.ProficiencyBonus);
+
+    /// <summary>
+    /// Editable total bonus (displays e.g. "+12", "0", "-1"). Editing it directly adjusts ExtraBonus
+    /// while still auto-scaling when Ability Score or Proficiency changes!
+    /// </summary>
+    public string BonusText
+    {
+        get => TotalBonus > 0 ? $"+{TotalBonus}" : TotalBonus.ToString();
+        set
+        {
+            if (string.IsNullOrWhiteSpace(value)) return;
+            string clean = value.Trim().Replace(" ", string.Empty);
+            if (clean.StartsWith('+')) clean = clean[1..];
+            if (int.TryParse(clean, out int desired))
+            {
+                int baseVal = _entry.GetBaseBonus(_abilityMod, _owner.ProficiencyBonus);
+                int newExtra = Math.Clamp(desired - baseVal, -30, 50);
+                if (_entry.ExtraBonus != newExtra)
+                {
+                    _entry.ExtraBonus = newExtra;
+                    _owner.OnStatsOrProfileChanged();
+                }
+            }
+        }
+    }
+
+    public string BreakdownTooltip
+    {
+        get
+        {
+            string modStr = _abilityMod >= 0 ? $"+{_abilityMod}" : _abilityMod.ToString();
+            string profStr = Proficiency switch
+            {
+                SkillProficiencyLevel.Yes => $" + Prof (+{_owner.ProficiencyBonus})",
+                SkillProficiencyLevel.Expertise => $" + Expertise (+{_owner.ProficiencyBonus * 2})",
+                _ => string.Empty
+            };
+            string extraStr = _entry.ExtraBonus != 0
+                ? $" + Custom ({(_entry.ExtraBonus > 0 ? "+" : "")}{_entry.ExtraBonus})"
+                : string.Empty;
+            return $"{AbilityShort} ({modStr}){profStr}{extraStr} = {BonusText}";
+        }
+    }
+
+    public ICommand RollSkillCommand { get; }
+    public ICommand CycleProficiencyCommand { get; }
+    public ICommand ClearMiscBonusCommand { get; }
+}
+
 public sealed class LeftWidgetHostViewModel
 {
     public required string WidgetKey { get; init; }
@@ -189,6 +300,12 @@ public sealed class MainViewModel : ObservableObject
     private int _selectedTabIndex;
     private bool _isEditLayoutMode;
     private int _incomingHitDamage = 20;
+
+    // Skills tab state
+    private string _skillSearchText = string.Empty;
+    private bool _skillRollAdvantage;
+    private bool _skillRollDisadvantage;
+    private AttackRollSquare? _lastSkillRoll;
 
     // Battle Symphony filters & inline editor
     private int _selectedTierFilter;
@@ -402,7 +519,19 @@ public sealed class MainViewModel : ObservableObject
         OpenNewAbilityCreatorCommand = new RelayCommand(() =>
         {
             LoadNewAbilityIntoEditor();
-            SelectedTabIndex = 2;
+            SelectedTabIndex = 3;
+        });
+
+        ResetSkillsCommand = new RelayCommand(() =>
+        {
+            if (!_confirmAction("Reset Skills", "Are you sure you want to reset all 18 skills to default proficiencies and zero custom bonuses?"))
+                return;
+
+            _engine.Skills.Clear();
+            _engine.Skills.AddRange(CharacterProfile.CreateDefaultSkills());
+            SaveLayoutAndProfile();
+            _engine.AddLog(LogCategory.Info, "Reset Skills table to defaults.");
+            RefreshAll();
         });
 
         SaveEditorAbilityCommand = new RelayCommand(SaveEditorAbility);
@@ -471,6 +600,7 @@ public sealed class MainViewModel : ObservableObject
     public ObservableCollection<LeftWidgetHostViewModel> VisibleLeftWidgets { get; } = [];
     public ObservableCollection<HiddenWidgetItem> HiddenLeftWidgets { get; } = [];
     public ObservableCollection<AbilityStatViewModel> StatRows { get; } = [];
+    public ObservableCollection<SkillRowViewModel> SkillRows { get; } = [];
     public ObservableCollection<NoteSlotItem> NoteSlots { get; } = [];
     public ObservableCollection<AmmoChamberItem> AmmoChambers { get; } = [];
     public ObservableCollection<StackPipItem> TempoPips { get; } = [];
@@ -487,6 +617,7 @@ public sealed class MainViewModel : ObservableObject
     public ObservableCollection<CombatLogEntry> CombatLog { get; } = [];
 
     public AbilityCategory[] CategoryOptions { get; } = Enum.GetValues<AbilityCategory>();
+    public SkillProficiencyLevel[] SkillProficiencyOptions { get; } = Enum.GetValues<SkillProficiencyLevel>();
     public RollMode[] RollModeOptions { get; } = Enum.GetValues<RollMode>();
     public CriticalRule[] CritRuleOptions { get; } = Enum.GetValues<CriticalRule>();
     public string[] ActionTypeOptions { get; } = ["Action", "Bonus Action", "Reaction", "Free"];
@@ -542,6 +673,7 @@ public sealed class MainViewModel : ObservableObject
     public ICommand DismissRollSquareCommand { get; }
     public ICommand ClearRollSquaresCommand { get; }
     public ICommand OpenNewAbilityCreatorCommand { get; }
+    public ICommand ResetSkillsCommand { get; }
     public ICommand SaveEditorAbilityCommand { get; }
     public ICommand CancelEditorCommand { get; }
     public ICommand ResetLibraryDefaultsCommand { get; }
@@ -645,6 +777,48 @@ public sealed class MainViewModel : ObservableObject
         get => _incomingHitDamage;
         set => SetProperty(ref _incomingHitDamage, Math.Clamp(value, 0, 9999));
     }
+
+    // === SKILLS TAB PROPERTIES ===
+    public string SkillSearchText
+    {
+        get => _skillSearchText;
+        set { if (SetProperty(ref _skillSearchText, value)) RefreshSkills(); }
+    }
+
+    public bool SkillRollAdvantage
+    {
+        get => _skillRollAdvantage;
+        set
+        {
+            if (SetProperty(ref _skillRollAdvantage, value) && value)
+                SkillRollDisadvantage = false;
+        }
+    }
+
+    public bool SkillRollDisadvantage
+    {
+        get => _skillRollDisadvantage;
+        set
+        {
+            if (SetProperty(ref _skillRollDisadvantage, value) && value)
+                SkillRollAdvantage = false;
+        }
+    }
+
+    public AttackRollSquare? LastSkillRoll
+    {
+        get => _lastSkillRoll;
+        private set
+        {
+            if (SetProperty(ref _lastSkillRoll, value))
+                OnPropertyChanged(nameof(HasLastSkillRoll));
+        }
+    }
+
+    public bool HasLastSkillRoll => _lastSkillRoll != null;
+    public int SkillsProficientCount => _engine.Skills.Count(s => s.Proficiency == SkillProficiencyLevel.Yes);
+    public int SkillsExpertiseCount => _engine.Skills.Count(s => s.Proficiency == SkillProficiencyLevel.Expertise);
+    public string SkillsSummaryLabel => $"{_engine.Skills.Count} Skills · {SkillsProficientCount} Proficient · {SkillsExpertiseCount} Expertise (Prof +{_engine.ProficiencyBonus})";
 
     public int MaxHp
     {
@@ -946,6 +1120,12 @@ public sealed class MainViewModel : ObservableObject
         RefreshAll();
     }
 
+    internal void ExecuteRollSkill(SkillEntry skill)
+    {
+        LastSkillRoll = _engine.RollSkillCheck(skill, advantage: SkillRollAdvantage, disadvantage: SkillRollDisadvantage);
+        RefreshAll();
+    }
+
     internal void OnStatsOrProfileChanged()
     {
         SaveLayoutAndProfile();
@@ -1096,7 +1276,7 @@ public sealed class MainViewModel : ObservableObject
         EditorDescription = ability.Description;
         OnPropertyChanged(nameof(EditorHeaderTitle));
         OnPropertyChanged(nameof(EditorSaveButtonText));
-        SelectedTabIndex = 2;
+        SelectedTabIndex = 3;
     }
 
     private void SaveEditorAbility()
@@ -1172,6 +1352,9 @@ public sealed class MainViewModel : ObservableObject
         // 6 Ability Stats & Saving Throws
         StatRows.Clear();
         foreach (var st in _engine.AbilityStats) StatRows.Add(new AbilityStatViewModel(this, st));
+
+        // 18 Editable Skills
+        RefreshSkills();
 
         // 5 Note Slots
         NoteSlots.Clear();
@@ -1416,6 +1599,29 @@ public sealed class MainViewModel : ObservableObject
         _symphonyService.Save(_symphonySpells);
         IsSymphonyEditorOpen = false;
         RefreshAll();
+    }
+
+    private void RefreshSkills()
+    {
+        SkillRows.Clear();
+        string q = _skillSearchText.Trim();
+        foreach (var sk in _engine.Skills)
+        {
+            if (!string.IsNullOrEmpty(q) &&
+                !sk.Name.Contains(q, StringComparison.OrdinalIgnoreCase) &&
+                !sk.Ability.ToString().Contains(q, StringComparison.OrdinalIgnoreCase) &&
+                !sk.Proficiency.ToString().Contains(q, StringComparison.OrdinalIgnoreCase))
+            {
+                continue;
+            }
+
+            int mod = _engine.GetAbilityModifier(sk.Ability);
+            SkillRows.Add(new SkillRowViewModel(this, sk, mod));
+        }
+
+        OnPropertyChanged(nameof(SkillsSummaryLabel));
+        OnPropertyChanged(nameof(SkillsProficientCount));
+        OnPropertyChanged(nameof(SkillsExpertiseCount));
     }
 
     private void RefreshSpellbook()

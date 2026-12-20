@@ -97,9 +97,15 @@ if (args.Length >= 1 && args[0] == "--smoke-ui")
             manaWidget.MoveDownCommand.Execute(null);
             Capture("v4_tab1_edit_layout.png");
 
+            // Capture Skills tab with a Stealth Expertise roll!
+            vm.SelectedTabIndex = 1;
+            var stealthRow = vm.SkillRows.First(s => s.Name == "Stealth");
+            stealthRow.RollSkillCommand.Execute(null);
+            Capture("v5_tab2_skills.png");
+
             // Also capture Battle Symphony tab with inline rule editor open on Shatter!
             vm.ToggleEditLayoutCommand.Execute(null);
-            vm.SelectedTabIndex = 1;
+            vm.SelectedTabIndex = 2;
             var shatterRow = vm.FilteredSymphonySpells.First(s => s.Spell.Id == "shatter");
             shatterRow.EditCommand.Execute(null);
             Capture("v4_tab2_symphony_editor.png");
@@ -302,6 +308,50 @@ try
     novaItem = safeVm.FilteredSymphonySpells.First(s => s.Spell.Name == "Harmonic Nova");
     novaItem.DeleteCommand.Execute(null); // User clicks "Yes"
     Assert(safeVm.TotalSymphonySpellsCount == beforeCount - 1, "Clicking 'Yes' on delete confirmation removes Battle Symphony spell");
+
+    // 10. Editable 18-Skill Table (Proficiency No/Yes/Expertise + Direct Bonus Editing + JSON Persistence + Rolling)
+    string skillLayoutPath = Path.Combine(Path.GetTempPath(), $"maeve_skills_{Guid.NewGuid():N}.json");
+    try
+    {
+        var skillEngine = new CombatEngine(new DiceService(99));
+        var skillVm = new MainViewModel(skillEngine, new AbilityLibraryService(testLib), new LayoutPersistenceService(skillLayoutPath), new SymphonyLibraryService(testSym), (_, _) => true);
+
+        Assert(skillVm.SkillRows.Count == 18, "Skills table has all 18 skills");
+        var stealth = skillVm.SkillRows.First(s => s.Name == "Stealth");
+        var intimidation = skillVm.SkillRows.First(s => s.Name == "Intimidation");
+        var athletics = skillVm.SkillRows.First(s => s.Name == "Athletics");
+        Assert(stealth.BonusText == "+12" && stealth.Proficiency == SkillProficiencyLevel.Expertise,
+            "Default Stealth matches sheet (+12, Expertise = DEX +4 + 2×4)", stealth.BonusText);
+        Assert(intimidation.BonusText == "+9" && intimidation.Proficiency == SkillProficiencyLevel.Yes,
+            "Default Intimidation matches sheet (+9, Yes = CHA +5 + 4)", intimidation.BonusText);
+        Assert(athletics.BonusText == "-1" && athletics.Proficiency == SkillProficiencyLevel.No,
+            "Default Athletics matches sheet (-1, No = STR -1)", athletics.BonusText);
+
+        // Edit Proficiency (Acrobatics: No -> Yes -> +8) and direct Bonus (+15 -> stores +7 custom bonus)
+        var acro = skillVm.SkillRows.First(s => s.Name == "Acrobatics");
+        acro.Proficiency = SkillProficiencyLevel.Yes;
+        acro = skillVm.SkillRows.First(s => s.Name == "Acrobatics");
+        Assert(acro.BonusText == "+8", "Changing Acrobatics to Yes updates bonus to +8", acro.BonusText);
+        acro.BonusText = "+15";
+        acro = skillVm.SkillRows.First(s => s.Name == "Acrobatics");
+        Assert(acro.BonusText == "+15" && acro.HasExtraBonus, "Directly editing Acrobatics bonus to +15 works cleanly");
+
+        // Reload from JSON and verify persistence
+        var reloadedSkills = new LayoutPersistenceService(skillLayoutPath).LoadOrCreateDefault();
+        var savedAcro = reloadedSkills.Profile.Skills.First(s => s.Name == "Acrobatics");
+        Assert(savedAcro.Proficiency == SkillProficiencyLevel.Yes && savedAcro.ExtraBonus == 7,
+            "Edited Skill proficiency & custom bonus persisted to maeve_layout.json");
+
+        // Roll Stealth skill check
+        stealth = skillVm.SkillRows.First(s => s.Name == "Stealth");
+        stealth.RollSkillCommand.Execute(null);
+        Assert(skillVm.HasLastSkillRoll && skillVm.LastSkillRoll!.Title.Contains("Stealth") && skillVm.LastSkillRoll.RollCaption == "SKILL",
+            "Rolling Stealth produces live Skill roll square");
+    }
+    finally
+    {
+        if (File.Exists(skillLayoutPath)) File.Delete(skillLayoutPath);
+    }
 }
 finally
 {

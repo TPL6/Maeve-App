@@ -40,8 +40,9 @@ public sealed class CombatEngine
     public int ElementalReductionPercent { get; set; } = 10;
     public int MagicalReductionPercent { get; set; } = 10;
 
-    // 6 Ability Scores + Saving Throw Proficiencies
+    // 6 Ability Scores + 18 Skills
     public List<AbilityStatEntry> AbilityStats { get; private set; } = CharacterProfile.CreateDefaultStats();
+    public List<SkillEntry> Skills { get; private set; } = CharacterProfile.CreateDefaultSkills();
 
     // Combat Mode Toggles
     public bool UseHpForMana { get; set; }
@@ -116,6 +117,16 @@ public sealed class CombatEngine
                 SaveProficient = s.SaveProficient
             }).ToList()
             : CharacterProfile.CreateDefaultStats();
+
+        Skills = profile.Skills is { Count: > 0 }
+            ? profile.Skills.Select(sk => new SkillEntry
+            {
+                Name = sk.Name,
+                Ability = sk.Ability,
+                Proficiency = sk.Proficiency,
+                ExtraBonus = sk.ExtraBonus
+            }).ToList()
+            : CharacterProfile.CreateDefaultSkills();
     }
 
     public CharacterProfile ExportProfile() => new()
@@ -135,6 +146,13 @@ public sealed class CombatEngine
             Kind = s.Kind,
             Score = s.Score,
             SaveProficient = s.SaveProficient
+        }).ToList(),
+        Skills = Skills.Select(sk => new SkillEntry
+        {
+            Name = sk.Name,
+            Ability = sk.Ability,
+            Proficiency = sk.Proficiency,
+            ExtraBonus = sk.ExtraBonus
         }).ToList()
     };
 
@@ -385,6 +403,54 @@ public sealed class CombatEngine
 
         _rollSquares.Insert(0, sq);
         AddLog(LogCategory.Info, $"{statKind} Check: {rollText}");
+        return sq;
+    }
+
+    public int GetAbilityModifier(AbilityStatKind kind) =>
+        AbilityStats.FirstOrDefault(s => s.Kind == kind)?.Modifier ?? 0;
+
+    public AttackRollSquare RollSkillCheck(SkillEntry skill, bool advantage = false, bool disadvantage = false)
+    {
+        int abilityMod = GetAbilityModifier(skill.Ability);
+        int bonus = skill.GetTotalBonus(abilityMod, ProficiencyBonus);
+        bool autoStrDisadv = skill.Ability == AbilityStatKind.STR && (HasFlautaBuffActive || QuagmireActive);
+        bool effectiveDisadv = disadvantage || autoStrDisadv;
+
+        var (r1, r2, chosen) = _dice.RollD20(advantage: advantage, disadvantage: effectiveDisadv);
+        int total = chosen + bonus;
+
+        string rollModeTag = (advantage && !effectiveDisadv && r2.HasValue)
+            ? $"Adv [{r1},{r2.Value}] → {chosen}"
+            : (effectiveDisadv && !advantage && r2.HasValue)
+                ? $"Disadv [{r1},{r2.Value}] → {chosen}"
+                : $"d20 [{r1}]";
+
+        string critText = chosen == 20 ? " · NAT 20 CRIT SUCCESS!" : chosen == 1 ? " · NAT 1 CRIT FAIL!" : "";
+        string profLabel = skill.Proficiency == SkillProficiencyLevel.No ? "No Prof" : skill.Proficiency.ToString();
+        string detail = $"{rollModeTag} {FormatSigned(bonus)} = {total} ({skill.Ability} {FormatSigned(abilityMod)}, {profLabel}" +
+                        (skill.ExtraBonus != 0 ? $", Misc {FormatSigned(skill.ExtraBonus)}" : "") + $"){critText}";
+
+        var sq = new AttackRollSquare
+        {
+            Index = 1,
+            Title = $"{skill.Name} ({skill.Ability})",
+            SubtitleTag = profLabel,
+            RollCaption = "SKILL",
+            RollDisplayValue = total.ToString(),
+            DamageValue = 0,
+            ThunderDamage = 0,
+            TotalDiceRolled = 1,
+            IsCriticalHit = chosen == 20,
+            IsCriticalFail = chosen == 1,
+            IsBankedGrandSolo = false,
+            GrandSoloTurnNumber = 0,
+            ShowPowerPill = false,
+            DetailLine = detail
+        };
+
+        _rollSquares.Insert(0, sq);
+        AddLog(chosen == 20 ? LogCategory.Crit : chosen == 1 ? LogCategory.Warning : LogCategory.Info,
+            $"Skill {skill.Name}: {detail}");
         return sq;
     }
 

@@ -4,7 +4,7 @@ A C# WPF (.NET 9) desktop companion built in Visual Studio for **Maeve** (Fractu
 
 ## Download Executable (Windows x64)
 
-Download the standalone single-file executable from the [**Latest Release (v1.1.0)**](https://github.com/TPL6/Maeve-App/releases/latest):
+Download the standalone single-file executable from the [**Latest Release (v1.2.0)**](https://github.com/TPL6/Maeve-App/releases/latest):
 
 - **`MaeveBattleSymphony.exe`** — self-contained Windows 10/11 (x64) executable. No `.NET` runtime installation required — just download and double-click to run. Custom attacks, Battle Symphony edits, character stats, armor, and layout automatically save alongside the app (`maeve_library.json`, `maeve_symphony.json`, `maeve_layout.json`).
 
@@ -22,7 +22,9 @@ Download the standalone single-file executable from the [**Latest Release (v1.1.
   - **Proper 3-Turn Grand Solo**: Cast as a Tier 5 Battle Symphony spell; divides into **Solo Turn 1 (Cyan)**, **Solo Turn 2 (Magenta)**, and **Solo Turn 3 (Amber)** with real Spy Flute ammo counting, Bonus Action reloads, per-turn totals, and 1-click detonation.
   - **Attack Roll & Damage Squares**: Explicit **`100% FULL`** vs **`50% BASE`** pills, Crit highlights, and live miss subtraction (clicking **`×`** on any missed roll immediately subtracts from Total Damage, Thunder, Crits, Siphon Heal, and Grand Solo Banked Damage).
 - **Editable Battle Symphony (25 Spells + Custom)**:
-  - Search, tier/note filters, live **Castable** highlighting, and an inline **Battle Symphony Rule Editor** to edit any spell's notes, mana, tier, action, dice formula, damage type, duration, mechanic, or effect — or create new spells and restore defaults (`maeve_symphony.json`).
+  - Search, tier/note filters, live **Castable** highlighting, delete/restore safety confirmations, and an inline **Battle Symphony Rule Editor** to edit any spell's notes, mana, tier, action, dice formula, damage type, duration, mechanic, or effect — or create new spells and restore defaults (`maeve_symphony.json`).
+- **Editable Skills Table (18 Skills)**:
+  - All 18 Fracture/5e skills (`Skills | Mod | Bonus | Proficiency | Roll`) with editable **`No` / `Yes` / `Expertise` (2× Prof)** proficiencies, directly editable custom bonuses (auto-saved to `maeve_layout.json`), Advantage/Disadvantage toggles, and 1-click skill rolling.
 - **No-Code Attack & Spell Creator**:
   - Add, edit, copy, or delete custom attacks and spells with a flexible dice formula parser (`4d6`, `2d8+5`, `6d10+6d10`), crit threshold/rule, range, mana cost, and Buff Flauta scaling (`maeve_library.json`).
 

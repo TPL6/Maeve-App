@@ -1120,7 +1120,169 @@
                 </Border>
             </TabItem>
 
-            <!-- ================= TAB 2: EDITABLE BATTLE SYMPHONY SPELLBOOK ================= -->
+            <!-- ================= TAB 2: EDITABLE SKILLS TABLE (18 SKILLS) ================= -->
+            <TabItem Header="Skills (18)">
+                <Border Style="{StaticResource PanelBorder}" CornerRadius="0,10,10,10" Padding="12">
+                    <Grid>
+                        <Grid.RowDefinitions>
+                            <RowDefinition Height="Auto" />
+                            <RowDefinition Height="Auto" />
+                            <RowDefinition Height="Auto" />
+                            <RowDefinition Height="*" />
+                        </Grid.RowDefinitions>
+
+                        <!-- Row 0: Search, Adv/Disadv toggles & Reset button -->
+                        <Grid Grid.Row="0" Margin="0,0,0,8">
+                            <Grid.ColumnDefinitions>
+                                <ColumnDefinition Width="220" />
+                                <ColumnDefinition Width="*" />
+                                <ColumnDefinition Width="Auto" />
+                            </Grid.ColumnDefinitions>
+
+                            <Grid Grid.Column="0" Margin="0,0,10,0">
+                                <TextBox x:Name="SkillSearchBox" Text="{Binding SkillSearchText, UpdateSourceTrigger=PropertyChanged}" />
+                                <TextBlock Text="Filter skills (e.g. Stealth, Dex)..." Foreground="{StaticResource TextMuted}" FontSize="11.5"
+                                           IsHitTestVisible="False" VerticalAlignment="Center" Margin="10,0,0,0">
+                                    <TextBlock.Style>
+                                        <Style TargetType="TextBlock">
+                                            <Setter Property="Visibility" Value="Collapsed" />
+                                            <Style.Triggers>
+                                                <DataTrigger Binding="{Binding Text, ElementName=SkillSearchBox}" Value="">
+                                                    <Setter Property="Visibility" Value="Visible" />
+                                                </DataTrigger>
+                                            </Style.Triggers>
+                                        </Style>
+                                    </TextBlock.Style>
+                                </TextBlock>
+                            </Grid>
+
+                            <StackPanel Grid.Column="1" Orientation="Horizontal" VerticalAlignment="Center">
+                                <CheckBox IsChecked="{Binding SkillRollAdvantage}" Content="Advantage" Margin="0,0,12,0" FontWeight="SemiBold" Foreground="#FEF08A" />
+                                <CheckBox IsChecked="{Binding SkillRollDisadvantage}" Content="Disadvantage" Margin="0,0,14,0" FontWeight="SemiBold" Foreground="#FDA4AF" />
+                                <TextBlock Text="{Binding SkillsSummaryLabel}" FontSize="11" Foreground="{StaticResource HealBrush}" FontWeight="SemiBold" VerticalAlignment="Center" />
+                            </StackPanel>
+
+                            <Button Grid.Column="2" Content="Reset Defaults" Command="{Binding ResetSkillsCommand}" Style="{StaticResource DangerButton}" Padding="9,4" FontSize="10.5" />
+                        </Grid>
+
+                        <!-- Row 1: Instant Last Skill Roll Result Banner (shows immediately when rolling any skill!) -->
+                        <Border Grid.Row="1"
+                                Visibility="{Binding HasLastSkillRoll, Converter={StaticResource BoolToVis}}"
+                                Background="#19132B" BorderBrush="{StaticResource BorderPurple}" BorderThickness="1.3"
+                                CornerRadius="8" Padding="11,7" Margin="0,0,0,9">
+                            <Grid>
+                                <Grid.ColumnDefinitions>
+                                    <ColumnDefinition Width="Auto" />
+                                    <ColumnDefinition Width="Auto" />
+                                    <ColumnDefinition Width="*" />
+                                </Grid.ColumnDefinitions>
+                                <Polygon Grid.Column="0" Points="13,1 24,7.5 24,19.5 13,26 2,19.5 2,7.5" Fill="#9333EA" VerticalAlignment="Center" Margin="0,0,10,0" />
+                                <StackPanel Grid.Column="1" Orientation="Horizontal" VerticalAlignment="Center" Margin="0,0,14,0">
+                                    <TextBlock Text="{Binding LastSkillRoll.RollDisplayValue}" FontSize="24" FontWeight="Bold" Foreground="#FEF08A" VerticalAlignment="Center" Margin="0,0,10,0" />
+                                    <StackPanel VerticalAlignment="Center">
+                                        <TextBlock Text="{Binding LastSkillRoll.Title}" FontSize="13" FontWeight="Bold" Foreground="#FFFFFF" />
+                                        <TextBlock Text="{Binding LastSkillRoll.SubtitleTag}" FontSize="10" Foreground="{StaticResource TempoBrush}" />
+                                    </StackPanel>
+                                </StackPanel>
+                                <TextBlock Grid.Column="2" Text="{Binding LastSkillRoll.DetailLine}" FontSize="11.5" Foreground="{StaticResource TextSecondary}" VerticalAlignment="Center" TextWrapping="Wrap" />
+                            </Grid>
+                        </Border>
+
+                        <!-- Row 2: Table Column Headers (matching Skills | Mod | Bonus | Proficiency + Roll) -->
+                        <Border Grid.Row="2" Background="#1A1628" BorderBrush="{StaticResource BorderPurple}" BorderThickness="1" CornerRadius="7,7,0,0" Padding="12,7">
+                            <Grid>
+                                <Grid.ColumnDefinitions>
+                                    <ColumnDefinition Width="2*" />
+                                    <ColumnDefinition Width="78" />
+                                    <ColumnDefinition Width="135" />
+                                    <ColumnDefinition Width="170" />
+                                    <ColumnDefinition Width="96" />
+                                </Grid.ColumnDefinitions>
+                                <TextBlock Grid.Column="0" Text="SKILLS" FontSize="11" FontWeight="Bold" Foreground="#E9D5FF" />
+                                <TextBlock Grid.Column="1" Text="MOD" FontSize="11" FontWeight="Bold" Foreground="#E9D5FF" HorizontalAlignment="Center" />
+                                <TextBlock Grid.Column="2" Text="BONUS (EDIT)" FontSize="11" FontWeight="Bold" Foreground="{StaticResource TempoBrush}" HorizontalAlignment="Center" />
+                                <TextBlock Grid.Column="3" Text="PROFICIENCY" FontSize="11" FontWeight="Bold" Foreground="{StaticResource GoldBrush}" HorizontalAlignment="Center" />
+                                <TextBlock Grid.Column="4" Text="ROLL" FontSize="11" FontWeight="Bold" Foreground="#E9D5FF" HorizontalAlignment="Center" />
+                            </Grid>
+                        </Border>
+
+                        <!-- Row 3: Scrollable Editable 18-Skill Rows -->
+                        <Border Grid.Row="3" Background="#12121B" BorderBrush="{StaticResource BorderSubtle}" BorderThickness="1,0,1,1" CornerRadius="0,0,7,7">
+                            <ScrollViewer VerticalScrollBarVisibility="Auto">
+                                <ItemsControl ItemsSource="{Binding SkillRows}">
+                                    <ItemsControl.ItemTemplate>
+                                        <DataTemplate>
+                                            <Border BorderBrush="#222234" BorderThickness="0,0,0,1" Padding="12,5">
+                                                <Border.Style>
+                                                    <Style TargetType="Border">
+                                                        <Setter Property="Background" Value="#14141E" />
+                                                        <Style.Triggers>
+                                                            <DataTrigger Binding="{Binding IsProficient}" Value="True">
+                                                                <Setter Property="Background" Value="#1A1529" />
+                                                            </DataTrigger>
+                                                            <DataTrigger Binding="{Binding IsExpertise}" Value="True">
+                                                                <Setter Property="Background" Value="#211A10" />
+                                                            </DataTrigger>
+                                                        </Style.Triggers>
+                                                    </Style>
+                                                </Border.Style>
+
+                                                <Grid>
+                                                    <Grid.ColumnDefinitions>
+                                                        <ColumnDefinition Width="2*" />
+                                                        <ColumnDefinition Width="78" />
+                                                        <ColumnDefinition Width="135" />
+                                                        <ColumnDefinition Width="170" />
+                                                        <ColumnDefinition Width="96" />
+                                                    </Grid.ColumnDefinitions>
+
+                                                    <!-- Skill Name -->
+                                                    <StackPanel Grid.Column="0" Orientation="Horizontal" VerticalAlignment="Center">
+                                                        <TextBlock Text="{Binding Name}" FontSize="13" FontWeight="Bold" Foreground="#FFFFFF" VerticalAlignment="Center" />
+                                                        <Border Visibility="{Binding IsExpertise, Converter={StaticResource BoolToVis}}"
+                                                                Background="#42300C" BorderBrush="#FACC15" BorderThickness="1" CornerRadius="4" Padding="5,1" Margin="8,0,0,0">
+                                                            <TextBlock Text="2× PROF" FontSize="8.5" FontWeight="Bold" Foreground="#FEF08A" />
+                                                        </Border>
+                                                    </StackPanel>
+
+                                                    <!-- Ability Mod Tag -->
+                                                    <Border Grid.Column="1" Background="#1D1D2E" CornerRadius="5" Padding="8,2" HorizontalAlignment="Center" VerticalAlignment="Center">
+                                                        <TextBlock Text="{Binding AbilityShort}" FontSize="11.5" FontWeight="SemiBold" Foreground="{StaticResource TextSecondary}" />
+                                                    </Border>
+
+                                                    <!-- Editable Bonus Input + Reset Misc Button -->
+                                                    <StackPanel Grid.Column="2" Orientation="Horizontal" HorizontalAlignment="Center" VerticalAlignment="Center" ToolTip="{Binding BreakdownTooltip}">
+                                                        <TextBox Text="{Binding BonusText, UpdateSourceTrigger=LostFocus}" Width="58" FontSize="13" FontWeight="Bold" TextAlignment="Center" Padding="4,2" />
+                                                        <Button Content="↺" Command="{Binding ClearMiscBonusCommand}"
+                                                                Visibility="{Binding HasExtraBonus, Converter={StaticResource BoolToVis}}"
+                                                                Style="{StaticResource MiniStepBtn}" Padding="4,1" MinWidth="20" Margin="4,0,0,0"
+                                                                ToolTip="Clear custom bonus override back to Mod + Prof" />
+                                                    </StackPanel>
+
+                                                    <!-- Editable Proficiency Selector (No / Yes / Expertise) -->
+                                                    <ComboBox Grid.Column="3"
+                                                              ItemsSource="{Binding DataContext.SkillProficiencyOptions, RelativeSource={RelativeSource AncestorType=Window}}"
+                                                              SelectedItem="{Binding Proficiency, Mode=TwoWay}"
+                                                              Width="136" HorizontalAlignment="Center" VerticalAlignment="Center" />
+
+                                                    <!-- 1-Click d20 Roll Button -->
+                                                    <Button Grid.Column="4" Command="{Binding RollSkillCommand}" Style="{StaticResource PurpleButton}"
+                                                            Padding="9,4" FontSize="11" HorizontalAlignment="Center" VerticalAlignment="Center"
+                                                            ToolTip="{Binding BreakdownTooltip}">
+                                                        <TextBlock Text="{Binding BonusText, StringFormat='⬡ {0}'}" FontWeight="Bold" />
+                                                    </Button>
+                                                </Grid>
+                                            </Border>
+                                        </DataTemplate>
+                                    </ItemsControl.ItemTemplate>
+                                </ItemsControl>
+                            </ScrollViewer>
+                        </Border>
+                    </Grid>
+                </Border>
+            </TabItem>
+
+            <!-- ================= TAB 3: EDITABLE BATTLE SYMPHONY SPELLBOOK ================= -->
             <TabItem Header="Battle Symphony">
                 <Border Style="{StaticResource PanelBorder}" CornerRadius="0,10,10,10" Padding="12">
                     <Grid>

@@ -56,5 +56,7 @@ public sealed class LayoutConfig
         Profile ??= new CharacterProfile();
         if (Profile.Stats == null || Profile.Stats.Count != 6)
             Profile.Stats = CharacterProfile.CreateDefaultStats();
+        if (Profile.Skills == null || Profile.Skills.Count == 0)
+            Profile.Skills = CharacterProfile.CreateDefaultSkills();
     }
 }
