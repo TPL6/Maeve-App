@@ -347,6 +347,25 @@ try
         stealth.RollSkillCommand.Execute(null);
         Assert(skillVm.HasLastSkillRoll && skillVm.LastSkillRoll!.Title.Contains("Stealth") && skillVm.LastSkillRoll.RollCaption == "SKILL",
             "Rolling Stealth produces live Skill roll square");
+
+        // 11. End Battle resets turn to 1 and clears notes & combat buffs, while preserving HP, Mana, and Ammo!
+        skillEngine.CurrentHp = 43;
+        skillEngine.CurrentMana = 17;
+        skillEngine.SpyFluteAmmo = 5;
+        skillEngine.AddNote(NoteType.Tempo);
+        skillEngine.AddNote(NoteType.Treble);
+        skillEngine.CastResonantQuagmire(spendCost: false);
+        skillEngine.CastBuffFlauta(NoteType.Tempo, requireNoteAndMana: false);
+        skillEngine.EndTurnAndAdvance();
+        skillEngine.EndTurnAndAdvance(); // Turn 3
+        Assert(skillEngine.CurrentTurn == 3 && skillEngine.Notes.Count == 2 && skillEngine.ActiveBuffs.Count > 0,
+            "Pre-EndBattle state has Turn 3, 2 Notes, active buffs");
+
+        skillVm.EndBattleCommand.Execute(null);
+        Assert(skillEngine.CurrentTurn == 1 && skillEngine.Notes.Count == 0 && skillEngine.ActiveBuffs.Count == 0 && !skillEngine.QuagmireActive,
+            "End Battle resets Turn to 1 and clears all Notes & combat buffs");
+        Assert(skillEngine.CurrentHp == 43 && skillEngine.CurrentMana == 17 && skillEngine.SpyFluteAmmo == 5,
+            "End Battle preserves current HP (43), Mana (17), and Spy Flute Ammo (5)");
     }
     finally
     {

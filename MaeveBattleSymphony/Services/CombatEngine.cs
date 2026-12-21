@@ -278,6 +278,36 @@ public sealed class CombatEngine
         }
     }
 
+    public void EndBattle()
+    {
+        CurrentTurn = 1;
+        ActionUsed = false;
+        BonusActionUsed = false;
+        ReactionUsed = false;
+        DodgeOnlyThisRound = false;
+        QuagmireMaintainedThisTurn = false;
+        ManualFullExtraAttacks = 0;
+        ManualHalfExtraAttacks = 0;
+        HarmonicSiphonUsedThisTurn = false;
+        LastComposerRoll = null;
+        LastComposerNote = null;
+        BassTriggerUsed = false;
+        TempoTriggerUsed = false;
+        TrebleTriggerUsed = false;
+        DealtDamageThisTurn = false;
+        QuagmireActive = false;
+        QuagmireRoundsActive = 0;
+        IsGrandSoloActive = false;
+        GrandSoloTurnNumber = 0;
+        LastRollBatch = null;
+        _rollSquares.Clear();
+        _notes.Clear();
+        _buffs.Clear();
+
+        LastTurnTransitionBanner = $"Battle ended — Turn 1, Notes & buffs cleared (HP {CurrentHp}/{MaxHp}, Mana {CurrentMana}/{MaxMana}, Ammo {SpyFluteAmmo}/{SpyFluteMaxAmmo} kept).";
+        AddLog(LogCategory.Info, $"━━━ {LastTurnTransitionBanner} ━━━");
+    }
+
     public void ResetCombat()
     {
         CurrentHp = MaxHp;

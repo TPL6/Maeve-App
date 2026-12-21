@@ -374,6 +374,7 @@ public sealed class MainViewModel : ObservableObject
 
         // Turn, Rest & Edit Layout
         NextTurnCommand = new RelayCommand(() => { _engine.EndTurnAndAdvance(); RefreshAll(); });
+        EndBattleCommand = new RelayCommand(() => { _engine.EndBattle(); RefreshAll(); });
         ResetCombatCommand = new RelayCommand(() => { _engine.ResetCombat(); RefreshAll(); });
         ShortRestCommand = new RelayCommand(() => { _engine.TakeShortRest(); RefreshAll(); });
         LongRestCommand = new RelayCommand(() => { _engine.TakeLongRest(); RefreshAll(); });
@@ -628,6 +629,7 @@ public sealed class MainViewModel : ObservableObject
 
     // === COMMANDS ===
     public ICommand NextTurnCommand { get; }
+    public ICommand EndBattleCommand { get; }
     public ICommand ResetCombatCommand { get; }
     public ICommand ShortRestCommand { get; }
     public ICommand LongRestCommand { get; }

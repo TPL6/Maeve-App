@@ -461,18 +461,21 @@
                         </StackPanel>
                     </Grid>
 
-                    <Grid>
+                    <Grid Margin="0,0,0,5">
                         <Grid.ColumnDefinitions>
                             <ColumnDefinition Width="*" />
                             <ColumnDefinition Width="Auto" />
-                            <ColumnDefinition Width="Auto" />
-                            <ColumnDefinition Width="Auto" />
                         </Grid.ColumnDefinitions>
-                        <Button Grid.Column="0" Content="{Binding NextTurnButtonLabel}" Command="{Binding NextTurnCommand}" Style="{StaticResource PurpleButton}" FontWeight="Bold" Margin="0,0,4,0" Padding="8,5" />
-                        <Button Grid.Column="1" Content="Short" Command="{Binding ShortRestCommand}" Style="{StaticResource MiniStepBtn}" Margin="0,0,3,0" ToolTip="Short Rest (+25% HP &amp; Mana)" />
-                        <Button Grid.Column="2" Content="Long" Command="{Binding LongRestCommand}" Style="{StaticResource MiniStepBtn}" Margin="0,0,3,0" ToolTip="Long Rest (+75% HP &amp; Mana + Reload)" />
-                        <Button Grid.Column="3" Content="Reset" Command="{Binding ResetCombatCommand}" Style="{StaticResource DangerButton}" Padding="6,4" FontSize="10" />
+                        <Button Grid.Column="0" Content="{Binding NextTurnButtonLabel}" Command="{Binding NextTurnCommand}" Style="{StaticResource PurpleButton}" FontWeight="Bold" Margin="0,0,5,0" Padding="8,5" />
+                        <Button Grid.Column="1" Content="End Battle" Command="{Binding EndBattleCommand}" Style="{StaticResource GoldButton}" Padding="10,5" FontSize="11"
+                                ToolTip="End combat: resets Turn to 1 and clears Notes, combat buffs &amp; roll board while keeping your current HP, Mana &amp; Ammo." />
                     </Grid>
+
+                    <UniformGrid Columns="3">
+                        <Button Content="Short Rest" Command="{Binding ShortRestCommand}" Style="{StaticResource MiniStepBtn}" Margin="0,0,3,0" Padding="4,3" FontSize="10" ToolTip="Short Rest (+25% HP &amp; Mana)" />
+                        <Button Content="Long Rest" Command="{Binding LongRestCommand}" Style="{StaticResource MiniStepBtn}" Margin="2,0" Padding="4,3" FontSize="10" ToolTip="Long Rest (+75% HP &amp; Mana + Reload)" />
+                        <Button Content="Full Reset" Command="{Binding ResetCombatCommand}" Style="{StaticResource DangerButton}" Margin="3,0,0,0" Padding="4,3" FontSize="10" ToolTip="Full reset: restores HP, Mana &amp; Ammo to max and clears all combat state" />
+                    </UniformGrid>
 
                     <!-- EDIT LAYOUT PANEL (Visible only when Edit Layout is toggled ON) -->
                     <Border Visibility="{Binding IsEditLayoutMode, Converter={StaticResource BoolToVis}}"
