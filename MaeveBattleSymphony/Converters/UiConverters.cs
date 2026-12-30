@@ -193,6 +193,40 @@ public sealed class DamageTypeToBrushConverter : IValueConverter
         throw new NotSupportedException();
 }
 
+/// <summary>
+/// Distinct color coding per Temporary Armor Kind (Custom Type, PR, ER, MR, All).
+/// Parameter: "Border", "Bg", or "Fg".
+/// </summary>
+public sealed class TemporaryArmorKindToBrushConverter : IValueConverter
+{
+    public object Convert(object value, Type targetType, object parameter, CultureInfo culture)
+    {
+        var kind = value is TemporaryArmorKind k ? k : TemporaryArmorKind.Custom;
+        string mode = parameter?.ToString() ?? "Fg";
+
+        (string fg, string border, string bg) palette = kind switch
+        {
+            TemporaryArmorKind.PR => ("#BAE6FD", "#38BDF8", "#102438"),
+            TemporaryArmorKind.ER => ("#FFE4E6", "#FB7185", "#3B1622"),
+            TemporaryArmorKind.MR => ("#E9D5FF", "#A855F7", "#281542"),
+            TemporaryArmorKind.All => ("#FEF08A", "#EAB308", "#35280B"),
+            _ => ("#A7F3D0", "#34D399", "#0E3026")
+        };
+
+        string hex = mode switch
+        {
+            "Bg" => palette.bg,
+            "Border" => palette.border,
+            _ => palette.fg
+        };
+
+        return new SolidColorBrush((Color)ColorConverter.ConvertFromString(hex));
+    }
+
+    public object ConvertBack(object value, Type targetType, object parameter, CultureInfo culture) =>
+        throw new NotSupportedException();
+}
+
 public sealed class LeftWidgetTemplateSelector : DataTemplateSelector
 {
     public DataTemplate? LifeArmorTemplate { get; set; }

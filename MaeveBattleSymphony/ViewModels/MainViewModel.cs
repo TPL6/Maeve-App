@@ -52,6 +52,21 @@ public sealed class BuffTimerChipViewModel
         : (RemainingRounds == 1 ? $"#{StackNumber}: 1t!" : $"#{StackNumber}: {RemainingRounds}t");
 }
 
+public sealed class TemporaryArmorItemViewModel
+{
+    public required Guid ArmorId { get; init; }
+    public required string Name { get; init; }
+    public required TemporaryArmorKind Kind { get; init; }
+    public required string KindTag { get; init; }
+    public required string PercentBadge { get; init; }
+    public required string DurationBadge { get; init; }
+    public required bool IsCustomType { get; init; }
+    public required bool IsExpiringSoon { get; init; }
+    public required string TooltipText { get; init; }
+    public required ICommand ApplyHitCommand { get; init; }
+    public required ICommand RemoveCommand { get; init; }
+}
+
 public sealed class AbilityStatViewModel : ObservableObject
 {
     private readonly MainViewModel _owner;
@@ -301,6 +316,13 @@ public sealed class MainViewModel : ObservableObject
     private bool _isEditLayoutMode;
     private int _incomingHitDamage = 20;
 
+    // Temporary Armor inline add form state
+    private bool _isTempArmorFormOpen;
+    private string _newTempArmorName = string.Empty;
+    private TemporaryArmorKind _newTempArmorKind = TemporaryArmorKind.Custom;
+    private int _newTempArmorPercent = 20;
+    private int _newTempArmorTurns;
+
     // Skills tab state
     private string _skillSearchText = string.Empty;
     private bool _skillRollAdvantage;
@@ -405,6 +427,19 @@ public sealed class MainViewModel : ObservableObject
         {
             string kind = p?.ToString() ?? "PR";
             _engine.ApplyIncomingDamage(_incomingHitDamage, kind);
+            RefreshAll();
+        });
+
+        ToggleTempArmorFormCommand = new RelayCommand(() => { IsTempArmorFormOpen = !IsTempArmorFormOpen; });
+        AddTempArmorCommand = new RelayCommand(() =>
+        {
+            _engine.AddTemporaryArmor(_newTempArmorName, _newTempArmorKind, _newTempArmorPercent, _newTempArmorTurns);
+            NewTempArmorName = string.Empty;
+            RefreshAll();
+        });
+        ClearTempArmorsCommand = new RelayCommand(() =>
+        {
+            _engine.ClearTemporaryArmors();
             RefreshAll();
         });
 
@@ -613,12 +648,14 @@ public sealed class MainViewModel : ObservableObject
     public ObservableCollection<AbilityRowViewModel> AbilityRows { get; } = [];
     public ObservableCollection<AttackRollSquare> RollSquares { get; } = [];
     public ObservableCollection<DamagePart> BoardDamageByType { get; } = [];
+    public ObservableCollection<TemporaryArmorItemViewModel> TemporaryArmors { get; } = [];
     public ObservableCollection<ActiveBuff> ActiveBuffs { get; } = [];
     public ObservableCollection<string> ActiveDrawbacks { get; } = [];
     public ObservableCollection<SymphonySpellItemViewModel> FilteredSymphonySpells { get; } = [];
     public ObservableCollection<CombatLogEntry> CombatLog { get; } = [];
 
     public AbilityCategory[] CategoryOptions { get; } = Enum.GetValues<AbilityCategory>();
+    public TemporaryArmorKind[] TempArmorKindOptions { get; } = Enum.GetValues<TemporaryArmorKind>();
     public SkillProficiencyLevel[] SkillProficiencyOptions { get; } = Enum.GetValues<SkillProficiencyLevel>();
     public RollMode[] RollModeOptions { get; } = Enum.GetValues<RollMode>();
     public CriticalRule[] CritRuleOptions { get; } = Enum.GetValues<CriticalRule>();
@@ -640,6 +677,9 @@ public sealed class MainViewModel : ObservableObject
     public ICommand AdjustHpCommand { get; }
     public ICommand AdjustManaCommand { get; }
     public ICommand TakeIncomingHitCommand { get; }
+    public ICommand ToggleTempArmorFormCommand { get; }
+    public ICommand AddTempArmorCommand { get; }
+    public ICommand ClearTempArmorsCommand { get; }
     public ICommand ToggleActionUsedCommand { get; }
     public ICommand ToggleBonusUsedCommand { get; }
     public ICommand ToggleReactionUsedCommand { get; }
@@ -868,7 +908,72 @@ public sealed class MainViewModel : ObservableObject
     public int EffectivePR => _engine.EffectivePR;
     public int EffectiveER => _engine.EffectiveER;
     public int EffectiveMR => _engine.EffectiveMR;
-    public string FortressArmorBadge => _engine.HasTheFortress ? "+30% Fortress Active (75% cap)" : "Max 75% (PR/ER/MR)";
+    public bool HasTemporaryArmors => _engine.TemporaryArmors.Count > 0;
+
+    public bool IsTempArmorFormOpen
+    {
+        get => _isTempArmorFormOpen;
+        set
+        {
+            if (SetProperty(ref _isTempArmorFormOpen, value))
+                OnPropertyChanged(nameof(TempArmorToggleText));
+        }
+    }
+
+    public string TempArmorToggleText => _isTempArmorFormOpen ? "✕ Close" : "+ Temp";
+
+    public string NewTempArmorName
+    {
+        get => _newTempArmorName;
+        set => SetProperty(ref _newTempArmorName, value);
+    }
+
+    public TemporaryArmorKind NewTempArmorKind
+    {
+        get => _newTempArmorKind;
+        set => SetProperty(ref _newTempArmorKind, value);
+    }
+
+    public int NewTempArmorPercent
+    {
+        get => _newTempArmorPercent;
+        set => SetProperty(ref _newTempArmorPercent, Math.Clamp(value, 1, 100));
+    }
+
+    public int NewTempArmorTurns
+    {
+        get => _newTempArmorTurns;
+        set => SetProperty(ref _newTempArmorTurns, Math.Clamp(value, 0, 50));
+    }
+
+    public string EffectivePRTooltip =>
+        $"Base {PhysicalReductionPercent}%" +
+        (_engine.TempPRBonus > 0 ? $" + Temp {_engine.TempPRBonus}%" : "") +
+        (_engine.HasTheFortress ? " + Fortress 30%" : "") +
+        $" → Effective {EffectivePR}% (cap 75%)";
+
+    public string EffectiveERTooltip =>
+        $"Base {ElementalReductionPercent}%" +
+        (_engine.TempERBonus > 0 ? $" + Temp {_engine.TempERBonus}%" : "") +
+        (_engine.HasTheFortress ? " + Fortress 30%" : "") +
+        $" → Effective {EffectiveER}% (cap 75%)";
+
+    public string EffectiveMRTooltip =>
+        $"Base {MagicalReductionPercent}%" +
+        (_engine.TempMRBonus > 0 ? $" + Temp {_engine.TempMRBonus}%" : "") +
+        (_engine.HasTheFortress ? " + Fortress 30%" : "") +
+        $" → Effective {EffectiveMR}% (cap 75%)";
+
+    public string FortressArmorBadge
+    {
+        get
+        {
+            var parts = new List<string>();
+            if (_engine.HasTheFortress) parts.Add("+30% Fortress");
+            if (_engine.TemporaryArmors.Count > 0) parts.Add($"{_engine.TemporaryArmors.Count} Temp");
+            return parts.Count > 0 ? $"{string.Join(" · ", parts)} (75% cap)" : "Max 75% (PR/ER/MR)";
+        }
+    }
 
     public int ProficiencyBonus
     {
@@ -1473,6 +1578,30 @@ public sealed class MainViewModel : ObservableObject
 
         BoardDamageByType.Clear();
         foreach (var part in _engine.BoardDamageByType) BoardDamageByType.Add(part);
+
+        TemporaryArmors.Clear();
+        foreach (var armor in _engine.TemporaryArmors)
+        {
+            var id = armor.Id;
+            string tip = armor.IsCustomType
+                ? $"{armor.Name}: {armor.ReductionPercent}% custom temporary armor ({armor.DurationBadge}). Click 'Hit' to reduce incoming damage by {armor.ReductionPercent}%."
+                : $"{armor.Name}: +{armor.ReductionPercent}% to {armor.KindTag} ({armor.DurationBadge}). Automatically added to Effective {armor.KindTag} (max 75%).";
+
+            TemporaryArmors.Add(new TemporaryArmorItemViewModel
+            {
+                ArmorId = id,
+                Name = armor.Name,
+                Kind = armor.Kind,
+                KindTag = armor.KindTag,
+                PercentBadge = armor.PercentBadge,
+                DurationBadge = armor.DurationBadge,
+                IsCustomType = armor.IsCustomType,
+                IsExpiringSoon = armor.IsExpiringSoon,
+                TooltipText = tip,
+                ApplyHitCommand = new RelayCommand(() => { _engine.ApplyIncomingDamageByTemporaryArmor(id, _incomingHitDamage); RefreshAll(); }),
+                RemoveCommand = new RelayCommand(() => { _engine.RemoveTemporaryArmorById(id); RefreshAll(); })
+            });
+        }
 
         ActiveBuffs.Clear();
         foreach (var b in _engine.ActiveBuffs) ActiveBuffs.Add(b);

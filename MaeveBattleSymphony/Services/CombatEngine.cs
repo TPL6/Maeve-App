@@ -14,6 +14,7 @@ public sealed class CombatEngine
     private readonly DiceService _dice;
     private readonly List<BankedNote> _notes = [];
     private readonly List<ActiveBuff> _buffs = [];
+    private readonly List<TemporaryArmor> _temporaryArmors = [];
     private readonly List<CombatLogEntry> _log = [];
     private readonly List<AttackRollSquare> _rollSquares = [];
 
@@ -90,6 +91,7 @@ public sealed class CombatEngine
 
     public IReadOnlyList<BankedNote> Notes => _notes;
     public IReadOnlyList<ActiveBuff> ActiveBuffs => _buffs;
+    public IReadOnlyList<TemporaryArmor> TemporaryArmors => _temporaryArmors;
     public IReadOnlyList<CombatLogEntry> CombatLog => _log;
 
     // === PROFILE LOAD / EXPORT ===
@@ -177,10 +179,23 @@ public sealed class CombatEngine
     public bool HasTheFortress => _buffs.Any(b => b.Kind == ActiveBuffKind.TheFortress);
     public bool HasFlautaBuffActive => ActiveTrebleStacks > 0 || ActiveTempoStacks > 0 || ActiveBassStacks > 0;
 
+    // Temporary Armor Bonuses (PR / ER / MR / ALL)
+    public int TempPRBonus => _temporaryArmors
+        .Where(a => a.Kind is TemporaryArmorKind.PR or TemporaryArmorKind.All)
+        .Sum(a => a.ReductionPercent);
+
+    public int TempERBonus => _temporaryArmors
+        .Where(a => a.Kind is TemporaryArmorKind.ER or TemporaryArmorKind.All)
+        .Sum(a => a.ReductionPercent);
+
+    public int TempMRBonus => _temporaryArmors
+        .Where(a => a.Kind is TemporaryArmorKind.MR or TemporaryArmorKind.All)
+        .Sum(a => a.ReductionPercent);
+
     // Effective Armor Reduction (capped at 75% per Fracture rules; The Fortress adds +30% all)
-    public int EffectivePR => Math.Min(MaxArmorReductionPercent, PhysicalReductionPercent + (HasTheFortress ? 30 : 0));
-    public int EffectiveER => Math.Min(MaxArmorReductionPercent, ElementalReductionPercent + (HasTheFortress ? 30 : 0));
-    public int EffectiveMR => Math.Min(MaxArmorReductionPercent, MagicalReductionPercent + (HasTheFortress ? 30 : 0));
+    public int EffectivePR => Math.Min(MaxArmorReductionPercent, PhysicalReductionPercent + TempPRBonus + (HasTheFortress ? 30 : 0));
+    public int EffectiveER => Math.Min(MaxArmorReductionPercent, ElementalReductionPercent + TempERBonus + (HasTheFortress ? 30 : 0));
+    public int EffectiveMR => Math.Min(MaxArmorReductionPercent, MagicalReductionPercent + TempMRBonus + (HasTheFortress ? 30 : 0));
 
     public int QuagmireCastCost => MaeveSpellCatalog.GetQuagmireCastCost(QuagmirePreset);
     public int QuagmireMaintenanceCost => MaeveSpellCatalog.GetQuagmireMaintenanceCost(QuagmirePreset);
@@ -312,8 +327,9 @@ public sealed class CombatEngine
         _rollSquares.Clear();
         _notes.Clear();
         _buffs.Clear();
+        _temporaryArmors.Clear();
 
-        LastTurnTransitionBanner = $"Battle ended — Turn 1, Notes & buffs cleared (HP {CurrentHp}/{MaxHp}, Mana {CurrentMana}/{MaxMana}, Ammo {SpyFluteAmmo}/{SpyFluteMaxAmmo} kept).";
+        LastTurnTransitionBanner = $"Battle ended — Turn 1, Notes, buffs & temp armor cleared (HP {CurrentHp}/{MaxHp}, Mana {CurrentMana}/{MaxMana}, Ammo {SpyFluteAmmo}/{SpyFluteMaxAmmo} kept).";
         AddLog(LogCategory.Info, $"━━━ {LastTurnTransitionBanner} ━━━");
     }
 
@@ -349,12 +365,87 @@ public sealed class CombatEngine
         _rollSquares.Clear();
         _notes.Clear();
         _buffs.Clear();
+        _temporaryArmors.Clear();
         _log.Clear();
 
         AddLog(LogCategory.Info, $"Combat ready. HP {CurrentHp}/{MaxHp}, Mana {CurrentMana}/{MaxMana}, Spy Flute {SpyFluteAmmo}/{SpyFluteMaxAmmo}.");
     }
 
-    // === ARMOR MITIGATION HELPER ===
+    // === TEMPORARY ARMOR TYPES & MITIGATION ===
+
+    public TemporaryArmor AddTemporaryArmor(string name, TemporaryArmorKind kind, int reductionPercent, int durationRounds = 0)
+    {
+        string cleanName = string.IsNullOrWhiteSpace(name)
+            ? kind switch
+            {
+                TemporaryArmorKind.PR => "Temp PR",
+                TemporaryArmorKind.ER => "Temp ER",
+                TemporaryArmorKind.MR => "Temp MR",
+                TemporaryArmorKind.All => "Temp All Armor",
+                _ => "Temp Armor"
+            }
+            : name.Trim();
+
+        int maxPct = kind == TemporaryArmorKind.Custom ? 100 : MaxArmorReductionPercent;
+        int clampedPct = Math.Clamp(reductionPercent, 1, maxPct);
+        int clampedDur = Math.Clamp(durationRounds, 0, 50);
+
+        var armor = new TemporaryArmor
+        {
+            Name = cleanName,
+            Kind = kind,
+            ReductionPercent = clampedPct,
+            RemainingRounds = clampedDur,
+            JustAddedThisTurn = clampedDur > 0
+        };
+
+        _temporaryArmors.Add(armor);
+        string targetNote = kind == TemporaryArmorKind.Custom
+            ? $"{clampedPct}% reduction"
+            : $"+{clampedPct}% {armor.KindTag} (Eff PR {EffectivePR}% / ER {EffectiveER}% / MR {EffectiveMR}%)";
+        string durNote = clampedDur > 0 ? $"{clampedDur} turn(s)" : "until removed";
+        AddLog(LogCategory.Spell, $"Added Temporary Armor '{cleanName}': {targetNote} · {durNote}.");
+        return armor;
+    }
+
+    public bool RemoveTemporaryArmorById(Guid id)
+    {
+        int idx = _temporaryArmors.FindIndex(a => a.Id == id);
+        if (idx < 0) return false;
+        var removed = _temporaryArmors[idx];
+        _temporaryArmors.RemoveAt(idx);
+        AddLog(LogCategory.Info, $"Removed Temporary Armor '{removed.Name}'.");
+        return true;
+    }
+
+    public void ClearTemporaryArmors()
+    {
+        if (_temporaryArmors.Count == 0) return;
+        int count = _temporaryArmors.Count;
+        _temporaryArmors.Clear();
+        AddLog(LogCategory.Info, $"Cleared {count} temporary armor entr{(count == 1 ? "y" : "ies")}.");
+    }
+
+    public int ApplyIncomingDamageByTemporaryArmor(Guid armorId, int rawDamage)
+    {
+        if (rawDamage <= 0) return 0;
+        var armor = _temporaryArmors.FirstOrDefault(a => a.Id == armorId);
+        if (armor == null) return ApplyIncomingDamage(rawDamage, "RAW");
+
+        if (armor.Kind is TemporaryArmorKind.PR or TemporaryArmorKind.ER or TemporaryArmorKind.MR)
+        {
+            return ApplyIncomingDamage(rawDamage, armor.KindTag);
+        }
+
+        int dr = Math.Clamp(armor.ReductionPercent, 0, 100);
+        int mitigated = dr >= 100
+            ? 0
+            : (dr > 0 ? Math.Max(1, (int)Math.Floor(rawDamage * (100 - dr) / 100.0)) : rawDamage);
+
+        CurrentHp = Math.Max(0, CurrentHp - mitigated);
+        AddLog(LogCategory.Warning, $"Incoming {rawDamage} dmg vs '{armor.Name}' (−{dr}% Temp Armor) → took {mitigated} dmg (HP: {CurrentHp}/{MaxHp}).");
+        return mitigated;
+    }
 
     public int ApplyIncomingDamage(int rawDamage, string armorType)
     {
@@ -1450,6 +1541,28 @@ public sealed class CombatEngine
             AddLog(LogCategory.Warning, $"Expired: {ex.Name}.");
         }
 
+        // Tick timed Temporary Armors (0-turn armors stay until removed or End Battle!)
+        var expiredArmors = new List<TemporaryArmor>();
+        foreach (var armor in _temporaryArmors)
+        {
+            if (armor.RemainingRounds <= 0) continue;
+            if (armor.JustAddedThisTurn)
+            {
+                armor.JustAddedThisTurn = false;
+            }
+            else
+            {
+                armor.RemainingRounds--;
+                if (armor.RemainingRounds <= 0) expiredArmors.Add(armor);
+            }
+        }
+
+        foreach (var exArmor in expiredArmors)
+        {
+            _temporaryArmors.Remove(exArmor);
+            AddLog(LogCategory.Warning, $"Temporary Armor expired: {exArmor.Name}.");
+        }
+
         CurrentTurn++;
         ActionUsed = false;
         BonusActionUsed = false;
@@ -1477,8 +1590,12 @@ public sealed class CombatEngine
             ? $"Flute Timers: {string.Join(" · ", timerParts)}"
             : "No active Flute buffs";
 
-        string expSummary = expired.Count > 0
-            ? $" · Expired: {string.Join(", ", expired.Select(e => e.Name))}"
+        var allExpiredNames = expired.Select(e => e.Name)
+            .Concat(expiredArmors.Select(a => $"{a.Name} (Armor)"))
+            .ToList();
+
+        string expSummary = allExpiredNames.Count > 0
+            ? $" · Expired: {string.Join(", ", allExpiredNames)}"
             : string.Empty;
 
         LastTurnTransitionBanner = $"Turn {CurrentTurn} — {fluteSummary}{expSummary}";

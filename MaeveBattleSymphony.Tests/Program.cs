@@ -89,6 +89,26 @@ if (args.Length >= 1 && args[0] == "--smoke-ui")
 
             Capture("v4_tab1_grand_solo_3turns.png");
 
+            // Capture Temporary Armor types (Custom + PR boost) with add form open!
+            vm.NewTempArmorName = "Fire Ward";
+            vm.NewTempArmorKind = TemporaryArmorKind.Custom;
+            vm.NewTempArmorPercent = 50;
+            vm.NewTempArmorTurns = 3;
+            vm.AddTempArmorCommand.Execute(null);
+            vm.NewTempArmorName = "Stone Skin";
+            vm.NewTempArmorKind = TemporaryArmorKind.PR;
+            vm.NewTempArmorPercent = 20;
+            vm.NewTempArmorTurns = 2;
+            vm.AddTempArmorCommand.Execute(null);
+            vm.NewTempArmorName = "Arcane Shell";
+            vm.NewTempArmorKind = TemporaryArmorKind.All;
+            vm.NewTempArmorPercent = 15;
+            vm.NewTempArmorTurns = 0;
+            vm.AddTempArmorCommand.Execute(null);
+            vm.IsTempArmorFormOpen = true;
+            Capture("v11_temp_armor.png");
+            vm.IsTempArmorFormOpen = false;
+
             // Turn on Edit Layout mode & move Mana down so we verify editable UI visually too!
             vm.ToggleEditLayoutCommand.Execute(null);
             var manaWidget = vm.VisibleLeftWidgets.First(w => w.WidgetKey == LeftWidgetKeys.Mana);
@@ -407,6 +427,59 @@ try
                weSq.DamageBreakdown.Any(p => p.NormalizedType == "Force" && p.Amount >= 6) &&
                weSq.DamageBreakdown.Sum(p => p.Amount) == weSq.DamageValue,
             "World's End Chord separates Thunder (ER) and Force (MR) damage independently");
+
+        // 13. Temporary Armor Types (Custom + PR/ER/MR/All boosts, 75% cap, Custom Hit Mitigation, Turn Expiry, End Battle Clear)
+        skillEngine.ResetCombat();
+        skillEngine.CurrentHp = 90;
+        skillEngine.PhysicalReductionPercent = 15;
+        skillEngine.ElementalReductionPercent = 10;
+        skillEngine.MagicalReductionPercent = 10;
+
+        skillVm.NewTempArmorName = "Stone Skin";
+        skillVm.NewTempArmorKind = TemporaryArmorKind.PR;
+        skillVm.NewTempArmorPercent = 25;
+        skillVm.NewTempArmorTurns = 2;
+        skillVm.AddTempArmorCommand.Execute(null);
+
+        skillVm.NewTempArmorName = "Aura Guard";
+        skillVm.NewTempArmorKind = TemporaryArmorKind.All;
+        skillVm.NewTempArmorPercent = 10;
+        skillVm.NewTempArmorTurns = 0; // infinite until removed or End Battle
+        skillVm.AddTempArmorCommand.Execute(null);
+
+        Assert(skillEngine.EffectivePR == 50 && skillEngine.EffectiveER == 20 && skillEngine.EffectiveMR == 20,
+            "Temporary PR (+25%) and All (+10%) boost Effective PR/ER/MR accurately (50/20/20)",
+            $"PR={skillEngine.EffectivePR}, ER={skillEngine.EffectiveER}, MR={skillEngine.EffectiveMR}");
+
+        int prTook = skillEngine.ApplyIncomingDamage(40, "PR");
+        Assert(prTook == 20 && skillEngine.CurrentHp == 70, "Incoming PR hit uses temporary PR boost (40 dmg - 50% = 20)");
+
+        // Custom standalone temporary armor type (Fire Ward 50%, 1 turn) + 100% Immunity check
+        var fireWard = skillEngine.AddTemporaryArmor("Fire Ward", TemporaryArmorKind.Custom, 50, durationRounds: 1);
+        skillVm.RefreshAll();
+        var fireWardVm = skillVm.TemporaryArmors.First(a => a.ArmorId == fireWard.Id);
+        skillVm.IncomingHitDamage = 30;
+        fireWardVm.ApplyHitCommand.Execute(null);
+        Assert(skillEngine.CurrentHp == 55, "Custom Fire Ward (50%) reduces 30 incoming hit to 15 (HP 70 -> 55)", $"HP={skillEngine.CurrentHp}");
+
+        var frostImmune = skillEngine.AddTemporaryArmor("Frost Immunity", TemporaryArmorKind.Custom, 100, durationRounds: 0);
+        int immuneTook = skillEngine.ApplyIncomingDamageByTemporaryArmor(frostImmune.Id, 60);
+        Assert(immuneTook == 0 && skillEngine.CurrentHp == 55, "100% Custom temporary armor blocks all damage (0 dmg taken)");
+
+        // Turn progression: cast turn doesn't tick, next turn expires 1-turn Fire Ward & decrements 2-turn Stone Skin, keeps ∞ Aura Guard!
+        skillEngine.EndTurnAndAdvance(); // Cast turn clears JustAddedThisTurn (Fire Ward 1t, Stone Skin 2t)
+        Assert(skillEngine.TemporaryArmors.Any(a => a.Name == "Fire Ward") && skillEngine.TemporaryArmors.Any(a => a.Name == "Stone Skin"),
+            "Fracture cast-turn rule preserves newly added timed temporary armors on first turn advance");
+        skillEngine.EndTurnAndAdvance(); // Fire Ward expires (1->0), Stone Skin ticks (2->1)
+        Assert(!skillEngine.TemporaryArmors.Any(a => a.Name == "Fire Ward") &&
+               skillEngine.TemporaryArmors.First(a => a.Name == "Stone Skin").RemainingRounds == 1 &&
+               skillEngine.TemporaryArmors.Any(a => a.Name == "Aura Guard"),
+            "1-turn Fire Ward expired on schedule while Stone Skin ticked to 1t and ∞ Aura Guard remained");
+
+        // End Battle clears all temporary armor while preserving base PR/ER/MR and HP!
+        skillVm.EndBattleCommand.Execute(null);
+        Assert(skillEngine.TemporaryArmors.Count == 0 && skillEngine.PhysicalReductionPercent == 15 && skillEngine.EffectivePR == 15 && skillEngine.CurrentHp == 55,
+            "End Battle clears temporary armor types while keeping permanent PR/ER/MR and current HP intact");
     }
     finally
     {

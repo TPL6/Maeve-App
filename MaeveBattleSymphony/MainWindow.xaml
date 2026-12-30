@@ -58,17 +58,26 @@
                         <Button Content="+10" Command="{Binding Owner.AdjustHpCommand}" CommandParameter="10" Style="{StaticResource MiniStepBtn}" Margin="2,0,0,0" />
                     </UniformGrid>
 
-                    <!-- ARMOR REDUCTION: PR / ER / MR % -->
+                    <!-- ARMOR REDUCTION: PR / ER / MR % + TEMPORARY ARMOR TYPES -->
                     <Border Background="#12121C" BorderBrush="#332030" BorderThickness="1" CornerRadius="7" Padding="7,6" Margin="0,0,0,7">
                         <StackPanel>
-                            <Grid Margin="0,0,0,5">
-                                <TextBlock Text="ARMOR REDUCTION (%)" FontSize="9.5" FontWeight="Bold" Foreground="#FDA4AF" />
-                                <TextBlock Text="{Binding Owner.FortressArmorBadge}" HorizontalAlignment="Right" FontSize="9" Foreground="{StaticResource TextMuted}" />
+                            <Grid Margin="0,0,0,4">
+                                <StackPanel VerticalAlignment="Center">
+                                    <TextBlock Text="ARMOR REDUCTION (%)" FontSize="9.5" FontWeight="Bold" Foreground="#FDA4AF" />
+                                    <TextBlock Text="{Binding Owner.FortressArmorBadge}" FontSize="8.5" Foreground="{StaticResource TextMuted}" />
+                                </StackPanel>
+                                <Button Content="{Binding Owner.TempArmorToggleText}"
+                                        Command="{Binding Owner.ToggleTempArmorFormCommand}"
+                                        Style="{StaticResource PurpleButton}"
+                                        HorizontalAlignment="Right" VerticalAlignment="Center"
+                                        Padding="7,2" FontSize="9.5"
+                                        ToolTip="Add a temporary armor type (Custom resistance or temporary +PR / +ER / +MR / +All %)" />
                             </Grid>
 
                             <UniformGrid Columns="3" Margin="0,0,0,6">
                                 <!-- PR -->
-                                <Border Background="#1A1826" BorderBrush="#3C3252" BorderThickness="1" CornerRadius="6" Padding="4,3" Margin="0,0,3,0">
+                                <Border Background="#1A1826" BorderBrush="#3C3252" BorderThickness="1" CornerRadius="6" Padding="4,3" Margin="0,0,3,0"
+                                        ToolTip="{Binding Owner.EffectivePRTooltip}">
                                     <StackPanel HorizontalAlignment="Center">
                                         <TextBlock Text="PR (Phys)" FontSize="9" Foreground="{StaticResource TextSecondary}" HorizontalAlignment="Center" />
                                         <StackPanel Orientation="Horizontal" HorizontalAlignment="Center">
@@ -79,7 +88,8 @@
                                     </StackPanel>
                                 </Border>
                                 <!-- ER -->
-                                <Border Background="#1A1826" BorderBrush="#3C3252" BorderThickness="1" CornerRadius="6" Padding="4,3" Margin="2,0">
+                                <Border Background="#1A1826" BorderBrush="#3C3252" BorderThickness="1" CornerRadius="6" Padding="4,3" Margin="2,0"
+                                        ToolTip="{Binding Owner.EffectiveERTooltip}">
                                     <StackPanel HorizontalAlignment="Center">
                                         <TextBlock Text="ER (Elem)" FontSize="9" Foreground="{StaticResource TextSecondary}" HorizontalAlignment="Center" />
                                         <StackPanel Orientation="Horizontal" HorizontalAlignment="Center">
@@ -90,7 +100,8 @@
                                     </StackPanel>
                                 </Border>
                                 <!-- MR -->
-                                <Border Background="#1A1826" BorderBrush="#3C3252" BorderThickness="1" CornerRadius="6" Padding="4,3" Margin="3,0,0,0">
+                                <Border Background="#1A1826" BorderBrush="#3C3252" BorderThickness="1" CornerRadius="6" Padding="4,3" Margin="3,0,0,0"
+                                        ToolTip="{Binding Owner.EffectiveMRTooltip}">
                                     <StackPanel HorizontalAlignment="Center">
                                         <TextBlock Text="MR (Magic)" FontSize="9" Foreground="{StaticResource TextSecondary}" HorizontalAlignment="Center" />
                                         <StackPanel Orientation="Horizontal" HorizontalAlignment="Center">
@@ -101,6 +112,116 @@
                                     </StackPanel>
                                 </Border>
                             </UniformGrid>
+
+                            <!-- Collapsible Add Temporary Armor Form -->
+                            <Border Visibility="{Binding Owner.IsTempArmorFormOpen, Converter={StaticResource BoolToVis}}"
+                                    Background="#181426" BorderBrush="{StaticResource BorderPurple}" BorderThickness="1"
+                                    CornerRadius="6" Padding="6,5" Margin="0,0,0,6">
+                                <StackPanel>
+                                    <TextBlock Text="ADD TEMPORARY ARMOR TYPE" FontSize="8.5" FontWeight="Bold" Foreground="#E9D5FF" Margin="0,0,0,4" />
+                                    <Grid Margin="0,0,0,4">
+                                        <Grid.ColumnDefinitions>
+                                            <ColumnDefinition Width="*" />
+                                            <ColumnDefinition Width="82" />
+                                        </Grid.ColumnDefinitions>
+                                        <StackPanel Grid.Column="0" Margin="0,0,4,0">
+                                            <TextBlock Text="Name (e.g. Fire Ward, Stone Skin)" FontSize="8.5" Foreground="{StaticResource TextMuted}" Margin="0,0,0,2" />
+                                            <TextBox Text="{Binding Owner.NewTempArmorName, UpdateSourceTrigger=PropertyChanged}" Padding="5,2" FontSize="11"
+                                                     ToolTip="Leave blank to auto-name from Type" />
+                                        </StackPanel>
+                                        <StackPanel Grid.Column="1">
+                                            <TextBlock Text="Applies To" FontSize="8.5" Foreground="{StaticResource TextMuted}" Margin="0,0,0,2" />
+                                            <ComboBox ItemsSource="{Binding Owner.TempArmorKindOptions}"
+                                                      SelectedItem="{Binding Owner.NewTempArmorKind, Mode=TwoWay}"
+                                                      FontSize="10.5" Padding="4,2"
+                                                      ToolTip="Custom = standalone armor type with its own Hit button; PR/ER/MR/All = temporary bonus added to Effective PR/ER/MR" />
+                                        </StackPanel>
+                                    </Grid>
+                                    <Grid>
+                                        <Grid.ColumnDefinitions>
+                                            <ColumnDefinition Width="*" />
+                                            <ColumnDefinition Width="*" />
+                                            <ColumnDefinition Width="Auto" />
+                                        </Grid.ColumnDefinitions>
+                                        <StackPanel Grid.Column="0" Margin="0,0,4,0">
+                                            <TextBlock Text="Armor %" FontSize="8.5" Foreground="{StaticResource TextMuted}" Margin="0,0,0,2" />
+                                            <TextBox Text="{Binding Owner.NewTempArmorPercent, UpdateSourceTrigger=PropertyChanged}" Padding="4,2" FontSize="11" TextAlignment="Center" />
+                                        </StackPanel>
+                                        <StackPanel Grid.Column="1" Margin="0,0,5,0">
+                                            <TextBlock Text="Turns (0=∞)" FontSize="8.5" Foreground="{StaticResource TextMuted}" Margin="0,0,0,2" />
+                                            <TextBox Text="{Binding Owner.NewTempArmorTurns, UpdateSourceTrigger=PropertyChanged}" Padding="4,2" FontSize="11" TextAlignment="Center"
+                                                     ToolTip="0 = stays until removed or End Battle; >0 = expires automatically on Next Turn" />
+                                        </StackPanel>
+                                        <Button Grid.Column="2" Content="+ Add" Command="{Binding Owner.AddTempArmorCommand}"
+                                                Style="{StaticResource HealButton}" VerticalAlignment="Bottom" Padding="10,4" FontSize="10.5" />
+                                    </Grid>
+                                </StackPanel>
+                            </Border>
+
+                            <!-- Active Temporary Armor Types List -->
+                            <StackPanel Visibility="{Binding Owner.HasTemporaryArmors, Converter={StaticResource BoolToVis}}" Margin="0,0,0,6">
+                                <Grid Margin="0,0,0,3">
+                                    <TextBlock Text="ACTIVE TEMPORARY ARMOR" FontSize="8.5" FontWeight="Bold" Foreground="#A7F3D0" VerticalAlignment="Center" />
+                                    <Button Content="Clear" Command="{Binding Owner.ClearTempArmorsCommand}" Style="{StaticResource MiniStepBtn}"
+                                            HorizontalAlignment="Right" Padding="5,1" FontSize="8.5" ToolTip="Remove all temporary armor entries" />
+                                </Grid>
+                                <ItemsControl ItemsSource="{Binding Owner.TemporaryArmors}">
+                                    <ItemsControl.ItemTemplate>
+                                        <DataTemplate>
+                                            <Border Background="{Binding Kind, Converter={StaticResource TempArmorKindToBrush}, ConverterParameter=Bg}"
+                                                    BorderBrush="{Binding Kind, Converter={StaticResource TempArmorKindToBrush}, ConverterParameter=Border}"
+                                                    BorderThickness="1" CornerRadius="5" Padding="5,3" Margin="0,0,0,3"
+                                                    ToolTip="{Binding TooltipText}">
+                                                <Grid>
+                                                    <Grid.ColumnDefinitions>
+                                                        <ColumnDefinition Width="Auto" />
+                                                        <ColumnDefinition Width="*" />
+                                                        <ColumnDefinition Width="Auto" />
+                                                        <ColumnDefinition Width="Auto" />
+                                                        <ColumnDefinition Width="Auto" />
+                                                        <ColumnDefinition Width="Auto" />
+                                                    </Grid.ColumnDefinitions>
+
+                                                    <Border Grid.Column="0" Background="#14141F" BorderBrush="{Binding Kind, Converter={StaticResource TempArmorKindToBrush}, ConverterParameter=Border}"
+                                                            BorderThickness="1" CornerRadius="4" Padding="4,1" Margin="0,0,5,0" VerticalAlignment="Center">
+                                                        <TextBlock Text="{Binding KindTag}" FontSize="8.5" FontWeight="Bold"
+                                                                   Foreground="{Binding Kind, Converter={StaticResource TempArmorKindToBrush}, ConverterParameter=Fg}" />
+                                                    </Border>
+
+                                                    <TextBlock Grid.Column="1" Text="{Binding Name}" FontSize="10.5" FontWeight="SemiBold"
+                                                               Foreground="{StaticResource TextPrimary}" TextTrimming="CharacterEllipsis" VerticalAlignment="Center" Margin="0,0,4,0" />
+
+                                                    <TextBlock Grid.Column="2" Text="{Binding PercentBadge}" FontSize="10.5" FontWeight="Bold"
+                                                               Foreground="{Binding Kind, Converter={StaticResource TempArmorKindToBrush}, ConverterParameter=Fg}"
+                                                               VerticalAlignment="Center" Margin="0,0,5,0" />
+
+                                                    <TextBlock Grid.Column="3" Text="{Binding DurationBadge}" FontSize="9" FontWeight="Bold" VerticalAlignment="Center" Margin="0,0,4,0">
+                                                        <TextBlock.Style>
+                                                            <Style TargetType="TextBlock">
+                                                                <Setter Property="Foreground" Value="{StaticResource TextSecondary}" />
+                                                                <Style.Triggers>
+                                                                    <DataTrigger Binding="{Binding IsExpiringSoon}" Value="True">
+                                                                        <Setter Property="Foreground" Value="{StaticResource WarnBrush}" />
+                                                                    </DataTrigger>
+                                                                </Style.Triggers>
+                                                            </Style>
+                                                        </TextBlock.Style>
+                                                    </TextBlock>
+
+                                                    <Button Grid.Column="4" Content="Hit" Command="{Binding ApplyHitCommand}"
+                                                            Visibility="{Binding IsCustomType, Converter={StaticResource BoolToVis}}"
+                                                            Style="{StaticResource HealButton}" Padding="5,1" FontSize="9" Margin="0,0,3,0"
+                                                            ToolTip="Apply Incoming Hit reduced by this temporary armor %" />
+
+                                                    <Button Grid.Column="5" Content="×" Command="{Binding RemoveCommand}"
+                                                            Style="{StaticResource MiniStepBtn}" Padding="4,0" MinWidth="18" FontSize="10"
+                                                            ToolTip="Remove temporary armor" />
+                                                </Grid>
+                                            </Border>
+                                        </DataTemplate>
+                                    </ItemsControl.ItemTemplate>
+                                </ItemsControl>
+                            </StackPanel>
 
                             <!-- Quick Take Mitigated Hit -->
                             <Grid>
