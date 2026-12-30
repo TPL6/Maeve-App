@@ -153,6 +153,46 @@ public sealed class GrandSoloTurnToBrushConverter : IValueConverter
         throw new NotSupportedException();
 }
 
+/// <summary>
+/// Distinct color coding per Damage Type (Physical/Piercing, Thunder, Force, Psychic, Fire, Cold, etc.).
+/// Parameter: "Border", "Bg", or "Fg".
+/// </summary>
+public sealed class DamageTypeToBrushConverter : IValueConverter
+{
+    public object Convert(object value, Type targetType, object parameter, CultureInfo culture)
+    {
+        string type = (value?.ToString() ?? string.Empty).Trim().ToLowerInvariant();
+        string mode = parameter?.ToString() ?? "Fg";
+
+        (string fg, string border, string bg) palette = type switch
+        {
+            "piercing" or "slashing" or "bludgeoning" or "physical" => ("#BAE6FD", "#38BDF8", "#112438"),
+            "thunder" => ("#FFE4E6", "#FB7185", "#3B1622"),
+            "force" => ("#E9D5FF", "#A855F7", "#281542"),
+            "psychic" => ("#FBCFE8", "#EC4899", "#38142C"),
+            "fire" => ("#FED7AA", "#FB923C", "#3B1C0C"),
+            "cold" => ("#CFFAFE", "#22D3EE", "#0D2B38"),
+            "lightning" => ("#FEF08A", "#FACC15", "#362C0B"),
+            "acid" or "poison" => ("#BBF7D0", "#4ADE80", "#11301D"),
+            "radiant" => ("#FEF9C3", "#EAB308", "#382A0B"),
+            "necrotic" => ("#F5D0FE", "#D946EF", "#32133B"),
+            _ => ("#E2E8F0", "#64748B", "#1E2233")
+        };
+
+        string hex = mode switch
+        {
+            "Bg" => palette.bg,
+            "Border" => palette.border,
+            _ => palette.fg
+        };
+
+        return new SolidColorBrush((Color)ColorConverter.ConvertFromString(hex));
+    }
+
+    public object ConvertBack(object value, Type targetType, object parameter, CultureInfo culture) =>
+        throw new NotSupportedException();
+}
+
 public sealed class LeftWidgetTemplateSelector : DataTemplateSelector
 {
     public DataTemplate? LifeArmorTemplate { get; set; }

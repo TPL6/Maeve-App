@@ -11,6 +11,7 @@
     <conv:TierToBrushConverter x:Key="TierToBrush" />
     <conv:PositiveCountToVisibilityConverter x:Key="PosCountToVis" />
     <conv:GrandSoloTurnToBrushConverter x:Key="SoloTurnToBrush" />
+    <conv:DamageTypeToBrushConverter x:Key="DamageTypeToBrush" />
 
     <!-- Sleek Dark Obsidian & Violet Palette (inspired by dark tabletop VTT sheets) -->
     <SolidColorBrush x:Key="BgCanvas" Color="#0C0C12" />

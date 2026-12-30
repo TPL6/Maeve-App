@@ -979,29 +979,55 @@
                                         <Button Content="Clear Board" Command="{Binding ClearRollSquaresCommand}" Style="{StaticResource MiniStepBtn}" HorizontalAlignment="Right" VerticalAlignment="Top" />
                                     </Grid>
 
-                                    <!-- Live Totals Summary Bar (Dynamically Recalculated When Missed Squares Are Deleted!) -->
+                                    <!-- Live Totals Summary Bar with Separated Damage Types (PR / ER / MR) -->
                                     <Border Grid.Row="1"
                                             Visibility="{Binding HasRollSquares, Converter={StaticResource BoolToVis}}"
                                             Background="#171127" BorderBrush="{StaticResource BorderPurple}" BorderThickness="1.2"
-                                            CornerRadius="8" Padding="10,6" Margin="0,0,0,9">
-                                        <UniformGrid Columns="4">
-                                            <StackPanel HorizontalAlignment="Center">
-                                                <TextBlock Text="TOTAL DAMAGE" FontSize="9" FontWeight="Bold" Foreground="{StaticResource TextSecondary}" HorizontalAlignment="Center" />
-                                                <TextBlock Text="{Binding RollBatchTotalDamage}" FontSize="22" FontWeight="Bold" Foreground="#FFFFFF" HorizontalAlignment="Center" />
-                                            </StackPanel>
-                                            <StackPanel HorizontalAlignment="Center">
-                                                <TextBlock Text="⚡ THUNDER DMG" FontSize="9" FontWeight="Bold" Foreground="{StaticResource TrebleBrush}" HorizontalAlignment="Center" />
-                                                <TextBlock Text="{Binding RollBatchTotalThunder}" FontSize="20" FontWeight="Bold" Foreground="{StaticResource TrebleBrush}" HorizontalAlignment="Center" />
-                                            </StackPanel>
-                                            <StackPanel HorizontalAlignment="Center">
-                                                <TextBlock Text="★ CRITS" FontSize="9" FontWeight="Bold" Foreground="{StaticResource GoldBrush}" HorizontalAlignment="Center" />
-                                                <TextBlock Text="{Binding RollBatchCrits}" FontSize="20" FontWeight="Bold" Foreground="{StaticResource GoldBrush}" HorizontalAlignment="Center" />
-                                            </StackPanel>
-                                            <StackPanel HorizontalAlignment="Center">
-                                                <TextBlock Text="♥ SIPHON HEAL" FontSize="9" FontWeight="Bold" Foreground="{StaticResource HealBrush}" HorizontalAlignment="Center" />
-                                                <TextBlock Text="{Binding RollBatchSiphonHeal, StringFormat='+{0} HP'}" FontSize="20" FontWeight="Bold" Foreground="{StaticResource HealBrush}" HorizontalAlignment="Center" />
-                                            </StackPanel>
-                                        </UniformGrid>
+                                            CornerRadius="8" Padding="10,7" Margin="0,0,0,9">
+                                        <StackPanel>
+                                            <UniformGrid Columns="3">
+                                                <StackPanel HorizontalAlignment="Center">
+                                                    <TextBlock Text="TOTAL DAMAGE" FontSize="9" FontWeight="Bold" Foreground="{StaticResource TextSecondary}" HorizontalAlignment="Center" />
+                                                    <TextBlock Text="{Binding RollBatchTotalDamage}" FontSize="22" FontWeight="Bold" Foreground="#FFFFFF" HorizontalAlignment="Center" />
+                                                </StackPanel>
+                                                <StackPanel HorizontalAlignment="Center">
+                                                    <TextBlock Text="★ CRITS" FontSize="9" FontWeight="Bold" Foreground="{StaticResource GoldBrush}" HorizontalAlignment="Center" />
+                                                    <TextBlock Text="{Binding RollBatchCrits}" FontSize="20" FontWeight="Bold" Foreground="{StaticResource GoldBrush}" HorizontalAlignment="Center" />
+                                                </StackPanel>
+                                                <StackPanel HorizontalAlignment="Center">
+                                                    <TextBlock Text="♥ SIPHON HEAL" FontSize="9" FontWeight="Bold" Foreground="{StaticResource HealBrush}" HorizontalAlignment="Center" />
+                                                    <TextBlock Text="{Binding RollBatchSiphonHeal, StringFormat='+{0} HP'}" FontSize="20" FontWeight="Bold" Foreground="{StaticResource HealBrush}" HorizontalAlignment="Center" />
+                                                </StackPanel>
+                                            </UniformGrid>
+
+                                            <!-- Separated Damage Totals by Type -->
+                                            <Border Visibility="{Binding HasBoardDamageByType, Converter={StaticResource BoolToVis}}"
+                                                    BorderBrush="#2E224A" BorderThickness="0,1,0,0" Margin="0,6,0,0" Padding="0,6,0,0">
+                                                <Grid>
+                                                    <Grid.ColumnDefinitions>
+                                                        <ColumnDefinition Width="Auto" />
+                                                        <ColumnDefinition Width="*" />
+                                                    </Grid.ColumnDefinitions>
+                                                    <TextBlock Grid.Column="0" Text="DAMAGE BY TYPE:" FontSize="9.5" FontWeight="Bold" Foreground="{StaticResource TextMuted}" VerticalAlignment="Center" Margin="0,0,8,0" />
+                                                    <ItemsControl Grid.Column="1" ItemsSource="{Binding BoardDamageByType}">
+                                                        <ItemsControl.ItemsPanel>
+                                                            <ItemsPanelTemplate><WrapPanel Orientation="Horizontal" /></ItemsPanelTemplate>
+                                                        </ItemsControl.ItemsPanel>
+                                                        <ItemsControl.ItemTemplate>
+                                                            <DataTemplate>
+                                                                <Border Margin="0,0,6,2" CornerRadius="5" Padding="8,3" BorderThickness="1.2"
+                                                                        Background="{Binding NormalizedType, Converter={StaticResource DamageTypeToBrush}, ConverterParameter=Bg}"
+                                                                        BorderBrush="{Binding NormalizedType, Converter={StaticResource DamageTypeToBrush}, ConverterParameter=Border}"
+                                                                        ToolTip="{Binding TooltipText}">
+                                                                    <TextBlock Text="{Binding SummaryPillLabel}" FontSize="11.5" FontWeight="Bold"
+                                                                               Foreground="{Binding NormalizedType, Converter={StaticResource DamageTypeToBrush}, ConverterParameter=Fg}" />
+                                                                </Border>
+                                                            </DataTemplate>
+                                                        </ItemsControl.ItemTemplate>
+                                                    </ItemsControl>
+                                                </Grid>
+                                            </Border>
+                                        </StackPanel>
                                     </Border>
 
                                     <!-- Scrollable Grid of Individual Attack Roll & Damage Squares -->
@@ -1108,6 +1134,26 @@
                                                                     <TextBlock Text="DAMAGE" FontSize="8.5" FontWeight="SemiBold" Foreground="{StaticResource TextSecondary}" HorizontalAlignment="Center" />
                                                                 </StackPanel>
                                                             </Grid>
+
+                                                            <!-- Separated Damage Type Pills per Attack -->
+                                                            <ItemsControl ItemsSource="{Binding DamageBreakdown}"
+                                                                          Visibility="{Binding HasDamageBreakdown, Converter={StaticResource BoolToVis}}"
+                                                                          Margin="0,0,0,4">
+                                                                <ItemsControl.ItemsPanel>
+                                                                    <ItemsPanelTemplate><WrapPanel Orientation="Horizontal" /></ItemsPanelTemplate>
+                                                                </ItemsControl.ItemsPanel>
+                                                                <ItemsControl.ItemTemplate>
+                                                                    <DataTemplate>
+                                                                        <Border Margin="0,0,4,3" CornerRadius="4" Padding="5,1.5" BorderThickness="1"
+                                                                                Background="{Binding NormalizedType, Converter={StaticResource DamageTypeToBrush}, ConverterParameter=Bg}"
+                                                                                BorderBrush="{Binding NormalizedType, Converter={StaticResource DamageTypeToBrush}, ConverterParameter=Border}"
+                                                                                ToolTip="{Binding TooltipText}">
+                                                                            <TextBlock Text="{Binding SquarePillLabel}" FontSize="9.5" FontWeight="Bold"
+                                                                                       Foreground="{Binding NormalizedType, Converter={StaticResource DamageTypeToBrush}, ConverterParameter=Fg}" />
+                                                                        </Border>
+                                                                    </DataTemplate>
+                                                                </ItemsControl.ItemTemplate>
+                                                            </ItemsControl>
 
                                                             <TextBlock Text="{Binding DetailLine}" FontSize="9" Foreground="{StaticResource TextMuted}" TextWrapping="Wrap" />
                                                         </StackPanel>

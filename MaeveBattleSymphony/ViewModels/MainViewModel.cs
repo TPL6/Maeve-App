@@ -612,6 +612,7 @@ public sealed class MainViewModel : ObservableObject
     public ObservableCollection<BuffTimerChipViewModel> BassTimerChips { get; } = [];
     public ObservableCollection<AbilityRowViewModel> AbilityRows { get; } = [];
     public ObservableCollection<AttackRollSquare> RollSquares { get; } = [];
+    public ObservableCollection<DamagePart> BoardDamageByType { get; } = [];
     public ObservableCollection<ActiveBuff> ActiveBuffs { get; } = [];
     public ObservableCollection<string> ActiveDrawbacks { get; } = [];
     public ObservableCollection<SymphonySpellItemViewModel> FilteredSymphonySpells { get; } = [];
@@ -1074,6 +1075,7 @@ public sealed class MainViewModel : ObservableObject
 
     // Dynamic Roll Board Totals (recalculated live whenever ANY missed square is deleted!)
     public bool HasRollSquares => RollSquares.Count > 0;
+    public bool HasBoardDamageByType => BoardDamageByType.Count > 0;
     public string RollBatchTitle => RollSquares.Count == 0
         ? "Roll attacks, spells, or saves — click × on any missed roll to subtract it from all totals."
         : $"{_engine.LastRollBatch?.SourceName ?? "Roll Board"}  ·  {RollSquares.Count} Roll(s)  ·  {_engine.BoardTotalDice} Dice  (Click × on misses to subtract)";
@@ -1465,9 +1467,12 @@ public sealed class MainViewModel : ObservableObject
             });
         }
 
-        // Roll Squares
+        // Roll Squares & Separated Damage Totals by Type
         RollSquares.Clear();
         foreach (var sq in _engine.RollSquares) RollSquares.Add(sq);
+
+        BoardDamageByType.Clear();
+        foreach (var part in _engine.BoardDamageByType) BoardDamageByType.Add(part);
 
         ActiveBuffs.Clear();
         foreach (var b in _engine.ActiveBuffs) ActiveBuffs.Add(b);

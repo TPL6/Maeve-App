@@ -1,9 +1,46 @@
 namespace MaeveBattleSymphony.Models;
 
+public sealed record DamagePart(string DamageType, int Amount, string DiceLabel = "")
+{
+    public string NormalizedType => string.IsNullOrWhiteSpace(DamageType) ? "Damage" : DamageType.Trim();
+
+    public string ArmorCategoryTag => GetArmorCategory(NormalizedType);
+
+    public string IconPrefix => NormalizedType.ToLowerInvariant() switch
+    {
+        "thunder" => "⚡ ",
+        "fire" => "🔥 ",
+        "cold" => "❄ ",
+        "lightning" => "⚡ ",
+        "radiant" => "✦ ",
+        "force" => "◆ ",
+        "psychic" => "◈ ",
+        _ => string.Empty
+    };
+
+    public string SquarePillLabel => $"{IconPrefix}{NormalizedType}: {Amount}";
+
+    public string SummaryPillLabel => string.IsNullOrEmpty(ArmorCategoryTag)
+        ? $"{IconPrefix}{NormalizedType}: {Amount}"
+        : $"{IconPrefix}{NormalizedType}: {Amount} ({ArmorCategoryTag})";
+
+    public string TooltipText => string.IsNullOrEmpty(DiceLabel)
+        ? SummaryPillLabel
+        : $"{SummaryPillLabel} · {DiceLabel}";
+
+    public static string GetArmorCategory(string damageType) => damageType.Trim().ToLowerInvariant() switch
+    {
+        "piercing" or "slashing" or "bludgeoning" or "physical" => "PR",
+        "thunder" or "fire" or "cold" or "lightning" or "acid" or "elemental" => "ER",
+        "force" or "psychic" or "necrotic" or "poison" or "radiant" or "magical" or "magic" => "MR",
+        _ => string.Empty
+    };
+}
+
 /// <summary>
 /// Represents one individual Attack, Spell, or Saving Throw Roll Square.
 /// Supports distinct color-coding per Grand Solo Turn (1/2/3), explicit 50% Extra Attack badges,
-/// and live removal (deleting a missed square automatically subtracts from all totals).
+/// separated per-type damage pills, and live removal (deleting a missed square subtracts from all totals).
 /// </summary>
 public sealed class AttackRollSquare
 {
@@ -19,6 +56,13 @@ public sealed class AttackRollSquare
     public required bool IsCriticalHit { get; init; }
     public required bool IsCriticalFail { get; init; }
     public required bool IsBankedGrandSolo { get; init; }
+
+    /// <summary>
+    /// Separated damage breakdown by type (e.g., Piercing: 24, Thunder: 60).
+    /// </summary>
+    public IReadOnlyList<DamagePart> DamageBreakdown { get; init; } = Array.Empty<DamagePart>();
+
+    public bool HasDamageBreakdown => DamageBreakdown.Count > 0;
 
     /// <summary>
     /// 0 = normal turn; 1, 2, or 3 = Grand Solo Frozen Turn 1 / 2 / 3 (drives distinct border &amp; emblem colors!).

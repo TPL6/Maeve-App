@@ -239,6 +239,15 @@ public sealed class CombatEngine
     public int BoardBestSingleThunder => _rollSquares.Count == 0 ? 0 : _rollSquares.Max(s => s.IsCriticalFail ? 0 : s.ThunderDamage);
     public int BoardHarmonicSiphonHeal => (QuagmireActive && TargetInsideQuagmire) ? BoardBestSingleThunder / 2 : 0;
 
+    /// <summary>
+    /// Dynamically aggregated separated damage totals by damage type across all remaining squares on the board!
+    /// Deleting a missed square immediately subtracts only that square's exact typed amounts.
+    /// </summary>
+    public IReadOnlyList<DamagePart> BoardDamageByType => AggregateDamageParts(_rollSquares.SelectMany(s => s.DamageBreakdown));
+
+    public IReadOnlyList<DamagePart> GrandSoloBankedDamageByType =>
+        AggregateDamageParts(_rollSquares.Where(s => s.IsBankedGrandSolo).SelectMany(s => s.DamageBreakdown));
+
     // Grand Solo live banked totals (dynamically computed from remaining banked squares!)
     public int GrandSoloBankedDamage => _rollSquares.Where(s => s.IsBankedGrandSolo).Sum(s => s.DamageValue);
     public int GrandSoloBankedDarts => _rollSquares.Count(s => s.IsBankedGrandSolo);
@@ -881,36 +890,39 @@ public sealed class CombatEngine
                 d20Detail = "Automatic Hit";
             }
 
-            int baseDmg = 0;
-            int baseDiceRolled = chosenExpr.TotalDiceCount;
-            int thunderBonusDmg = 0;
             int thunderBonusDice = trebleDice + quagmireDice + sharpDice;
+            int totalDmg = 0;
+            int totalThunder = 0;
+            int totalDice = chosenExpr.TotalDiceCount + thunderBonusDice;
+            IReadOnlyList<DamagePart> parts;
             string dmgDetail;
 
             if (isCritFail)
             {
+                parts = Array.Empty<DamagePart>();
                 dmgDetail = "Critical Miss (0 dmg)";
             }
             else
             {
-                var baseRoll = DiceExpressionParser.Roll(_dice, chosenExpr, isCrit, ability.CritRule);
-                baseDmg = baseRoll.Total;
+                var rawParts = RollTypedExpression(chosenExpr, ability.DamageType, isCrit, ability.CritRule, out string baseBreakdown);
 
                 if (thunderBonusDice > 0)
                 {
                     var thunderExpr = new ParsedDiceExpression([(thunderBonusDice, 6)], 0, $"{thunderBonusDice}d6");
                     var thunderRoll = DiceExpressionParser.Roll(_dice, thunderExpr, isCrit, ability.CritRule);
-                    thunderBonusDmg = thunderRoll.Total;
+                    rawParts.Add(new DamagePart("Thunder", thunderRoll.Total, $"{thunderBonusDice}d6"));
                 }
 
-                dmgDetail = thunderBonusDice > 0
-                    ? $"{d20Detail} · {chosenExpr.NormalizedFormula}:{baseDmg} + {thunderBonusDice}d6⚡:{thunderBonusDmg}"
-                    : $"{d20Detail} · {baseRoll.Breakdown}";
-            }
+                parts = AggregateDamageParts(rawParts);
+                totalDmg = parts.Sum(p => p.Amount);
+                totalThunder = parts
+                    .Where(p => p.NormalizedType.Equals("Thunder", StringComparison.OrdinalIgnoreCase))
+                    .Sum(p => p.Amount);
 
-            int totalDmg = isCritFail ? 0 : baseDmg + thunderBonusDmg;
-            int totalThunder = isCritFail ? 0 : (baseIsThunder ? baseDmg : 0) + thunderBonusDmg;
-            int totalDice = baseDiceRolled + thunderBonusDice;
+                dmgDetail = thunderBonusDice > 0
+                    ? $"{d20Detail} · {baseBreakdown} + {thunderBonusDice}d6⚡"
+                    : $"{d20Detail} · {baseBreakdown}";
+            }
 
             int shotNum = existingOnTurn + i + 1;
             string title = IsGrandSoloActive
@@ -933,6 +945,7 @@ public sealed class CombatEngine
                 GrandSoloTurnNumber = IsGrandSoloActive ? GrandSoloTurnNumber : 0,
                 IsHalfDamageExtra = isHalfExtra,
                 ShowPowerPill = ability.ScalesWithFlautaBuffs || requestedTotal > 1,
+                DamageBreakdown = parts,
                 DetailLine = dmgDetail
             });
         }
@@ -964,9 +977,12 @@ public sealed class CombatEngine
         };
 
         int addedDmg = createdSquares.Sum(s => s.DamageValue);
-        int addedThunder = createdSquares.Sum(s => s.ThunderDamage);
         int addedCrits = createdSquares.Count(s => s.IsCriticalHit);
         int addedDice = createdSquares.Sum(s => s.TotalDiceRolled);
+        var addedByType = AggregateDamageParts(createdSquares.SelectMany(s => s.DamageBreakdown));
+        string typeSummary = addedByType.Count > 0
+            ? $" [{string.Join(" · ", addedByType.Select(p => p.SummaryPillLabel))}]"
+            : string.Empty;
 
         if (addedDmg > 0) DealtDamageThisTurn = true;
         if (!IsGrandSoloActive) TotalDamageDealtInCombat += addedDmg;
@@ -977,7 +993,7 @@ public sealed class CombatEngine
 
         AddLog(
             addedCrits > 0 ? LogCategory.Crit : LogCategory.Attack,
-            $"Rolled {ability.Name}: {fullCount} Full + {halfCount} (50%) = {requestedTotal} atk ({addedDice} dice) → {addedDmg} DMG ({addedThunder}⚡){critTag}{bankTag}{ammoTag}.");
+            $"Rolled {ability.Name}: {fullCount} Full + {halfCount} (50%) = {requestedTotal} atk ({addedDice} dice) → {addedDmg} DMG{typeSummary}{critTag}{bankTag}{ammoTag}.");
 
         return createdSquares;
     }
@@ -1048,7 +1064,10 @@ public sealed class CombatEngine
                     ? _dice.RollDice(2, 6).Total
                     : (d20 is >= 16 and <= 19 ? _dice.RollDice(4, 6).Total : 0);
                 rollText = $" → {BattleSymphonyCatalog.DescribeDiscordRoll(d20, discordDmg)}";
-                PushSpellSquare(spell.Name, "1d20", "SURGE", d20.ToString(), discordDmg, discordDmg, d20 == 1 ? 2 : (discordDmg > 0 ? 4 : 0), d20 == 20, d20 == 1, rollText.TrimStart(' ', '→', ' '));
+                IReadOnlyList<DamagePart> discordParts = discordDmg > 0
+                    ? [new DamagePart("Thunder", discordDmg, d20 == 1 ? "2d6" : "4d6")]
+                    : Array.Empty<DamagePart>();
+                PushSpellSquare(spell.Name, "1d20", "SURGE", d20.ToString(), discordDmg, discordDmg, d20 == 1 ? 2 : (discordDmg > 0 ? 4 : 0), d20 == 20, d20 == 1, rollText.TrimStart(' ', '→', ' '), discordParts);
                 break;
 
             case SymphonySpellMechanic.Rewind:
@@ -1086,13 +1105,14 @@ public sealed class CombatEngine
             case SymphonySpellMechanic.Implosion:
             {
                 var expr = DiceExpressionParser.Parse(string.IsNullOrWhiteSpace(spell.RollFormula) ? "3d6" : spell.RollFormula);
-                var impRoll = DiceExpressionParser.Roll(_dice, expr, false, CriticalRule.FractureMaxDice);
-                bool isTh = spell.RollDamageType.Contains("Thunder", StringComparison.OrdinalIgnoreCase);
-                if (!IsGrandSoloActive) TotalDamageDealtInCombat += impRoll.Total;
+                var parts = AggregateDamageParts(RollTypedExpression(expr, spell.RollDamageType, false, CriticalRule.FractureMaxDice, out string bd));
+                int dmg = parts.Sum(p => p.Amount);
+                int th = parts.Where(p => p.NormalizedType.Equals("Thunder", StringComparison.OrdinalIgnoreCase)).Sum(p => p.Amount);
+                if (!IsGrandSoloActive) TotalDamageDealtInCombat += dmg;
                 DealtDamageThisTurn = true;
-                rollText = $" → {impRoll.Total} ({impRoll.Breakdown}) {spell.RollDamageType} ({dur} rds).";
+                rollText = $" → {dmg} [{string.Join(" · ", parts.Select(p => p.SummaryPillLabel))}] ({dur} rds).";
                 AddOrRefreshBuff(ActiveBuffKind.Implosion, $"{spell.Name} Mark", "Symphony", spell.Effect, dur);
-                PushSpellSquare(spell.Name, expr.NormalizedFormula, "SPELL", "HIT", impRoll.Total, isTh ? impRoll.Total : 0, impRoll.DiceCount, false, false, impRoll.Breakdown);
+                PushSpellSquare(spell.Name, expr.NormalizedFormula, "SPELL", "HIT", dmg, th, expr.TotalDiceCount, false, false, bd, parts);
                 break;
             }
             case SymphonySpellMechanic.TheFortress:
@@ -1104,21 +1124,25 @@ public sealed class CombatEngine
             case SymphonySpellMechanic.Singularity:
             {
                 var expr = DiceExpressionParser.Parse(string.IsNullOrWhiteSpace(spell.RollFormula) ? "10d10" : spell.RollFormula);
-                var singRoll = DiceExpressionParser.Roll(_dice, expr, false, CriticalRule.FractureMaxDice);
+                var parts = AggregateDamageParts(RollTypedExpression(expr, spell.RollDamageType, false, CriticalRule.FractureMaxDice, out string bd));
+                int dmg = parts.Sum(p => p.Amount);
+                int th = parts.Where(p => p.NormalizedType.Equals("Thunder", StringComparison.OrdinalIgnoreCase)).Sum(p => p.Amount);
                 AddOrRefreshBuff(ActiveBuffKind.Singularity, spell.Name, "Symphony", spell.Effect, dur);
-                rollText = $" → {expr.NormalizedFormula} {spell.RollDamageType}: {singRoll.Total}.";
-                PushSpellSquare(spell.Name, expr.NormalizedFormula, "STR SAVE", "DC 18", singRoll.Total, 0, singRoll.DiceCount, false, false, singRoll.Breakdown);
+                rollText = $" → {dmg} [{string.Join(" · ", parts.Select(p => p.SummaryPillLabel))}].";
+                PushSpellSquare(spell.Name, expr.NormalizedFormula, "STR SAVE", "DC 18", dmg, th, expr.TotalDiceCount, false, false, bd, parts);
                 break;
             }
             case SymphonySpellMechanic.WorldsEndChord:
             {
                 var expr = DiceExpressionParser.Parse(string.IsNullOrWhiteSpace(spell.RollFormula) ? "6d10+6d10" : spell.RollFormula);
-                var r = DiceExpressionParser.Roll(_dice, expr, false, CriticalRule.FractureMaxDice);
-                if (!IsGrandSoloActive) TotalDamageDealtInCombat += r.Total;
+                string dmgSpec = string.IsNullOrWhiteSpace(spell.RollDamageType) ? "Thunder + Force" : spell.RollDamageType;
+                var parts = AggregateDamageParts(RollTypedExpression(expr, dmgSpec, false, CriticalRule.FractureMaxDice, out string bd));
+                int total = parts.Sum(p => p.Amount);
+                int th = parts.Where(p => p.NormalizedType.Equals("Thunder", StringComparison.OrdinalIgnoreCase)).Sum(p => p.Amount);
+                if (!IsGrandSoloActive) TotalDamageDealtInCombat += total;
                 DealtDamageThisTurn = true;
-                int approxThunder = spell.RollDamageType.Contains("Thunder", StringComparison.OrdinalIgnoreCase) ? r.Total / 2 : 0;
-                rollText = $" → {r.Total} ({r.Breakdown}) {spell.RollDamageType} + Dismemberment!";
-                PushSpellSquare(spell.Name, expr.NormalizedFormula, "LINE", "AUTO", r.Total, approxThunder, r.DiceCount, false, false, r.Breakdown);
+                rollText = $" → {total} [{string.Join(" · ", parts.Select(p => p.SummaryPillLabel))}] + Dismemberment!";
+                PushSpellSquare(spell.Name, expr.NormalizedFormula, "LINE", "AUTO", total, th, expr.TotalDiceCount, false, false, bd, parts);
                 break;
             }
 
@@ -1126,21 +1150,23 @@ public sealed class CombatEngine
                 if (!string.IsNullOrWhiteSpace(spell.RollFormula))
                 {
                     var expr = DiceExpressionParser.Parse(spell.RollFormula);
-                    var r = DiceExpressionParser.Roll(_dice, expr, false, CriticalRule.FractureMaxDice);
                     bool isHeal = spell.RollDamageType.Contains("Heal", StringComparison.OrdinalIgnoreCase);
                     if (isHeal)
                     {
+                        var r = DiceExpressionParser.Roll(_dice, expr, false, CriticalRule.FractureMaxDice);
                         CurrentHp = Math.Min(MaxHp, CurrentHp + r.Total);
                         rollText = $" → Healed {r.Total} ({r.Breakdown}).";
                         PushSpellSquare(spell.Name, expr.NormalizedFormula, "HEAL", $"+{r.Total}", 0, 0, r.DiceCount, false, false, r.Breakdown);
                     }
                     else
                     {
-                        bool isTh = spell.RollDamageType.Contains("Thunder", StringComparison.OrdinalIgnoreCase);
-                        if (!IsGrandSoloActive) TotalDamageDealtInCombat += r.Total;
+                        var parts = AggregateDamageParts(RollTypedExpression(expr, spell.RollDamageType, false, CriticalRule.FractureMaxDice, out string bd));
+                        int dmg = parts.Sum(p => p.Amount);
+                        int th = parts.Where(p => p.NormalizedType.Equals("Thunder", StringComparison.OrdinalIgnoreCase)).Sum(p => p.Amount);
+                        if (!IsGrandSoloActive) TotalDamageDealtInCombat += dmg;
                         DealtDamageThisTurn = true;
-                        rollText = $" → {r.Total} ({r.Breakdown}) {spell.RollDamageType}.";
-                        PushSpellSquare(spell.Name, expr.NormalizedFormula, "SPELL", "CAST", r.Total, isTh ? r.Total : 0, r.DiceCount, false, false, r.Breakdown);
+                        rollText = $" → {dmg} [{string.Join(" · ", parts.Select(p => p.SummaryPillLabel))}].";
+                        PushSpellSquare(spell.Name, expr.NormalizedFormula, "SPELL", "CAST", dmg, th, expr.TotalDiceCount, false, false, bd, parts);
                     }
                 }
                 break;
@@ -1152,7 +1178,67 @@ public sealed class CombatEngine
         return true;
     }
 
-    private void PushSpellSquare(string title, string sub, string caption, string rollVal, int dmg, int thunder, int diceCount, bool crit, bool fail, string detail)
+    private List<DamagePart> RollTypedExpression(
+        ParsedDiceExpression expr,
+        string damageTypeSpec,
+        bool isCrit,
+        CriticalRule critRule,
+        out string breakdown)
+    {
+        var splitTypes = (damageTypeSpec ?? "Damage")
+            .Split(['+', '/', ','], StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries);
+
+        if (splitTypes.Length == 0) splitTypes = ["Damage"];
+
+        // Multi-type expression like "6d10+6d10" with "Thunder + Force": roll each term into its own DamagePart!
+        if (splitTypes.Length > 1 && expr.Terms.Count >= splitTypes.Length)
+        {
+            var result = new List<DamagePart>();
+            var detailPieces = new List<string>();
+
+            for (int idx = 0; idx < expr.Terms.Count; idx++)
+            {
+                var term = expr.Terms[idx];
+                string typeName = idx < splitTypes.Length ? splitTypes[idx] : splitTypes[^1];
+                int flat = idx == expr.Terms.Count - 1 ? expr.FlatBonus : 0;
+                var subExpr = new ParsedDiceExpression([term], flat, $"{term.Count}d{term.Sides}{(flat > 0 ? $"+{flat}" : flat < 0 ? flat.ToString() : "")}");
+                var rolled = DiceExpressionParser.Roll(_dice, subExpr, isCrit, critRule);
+                result.Add(new DamagePart(typeName, rolled.Total, subExpr.NormalizedFormula));
+                detailPieces.Add($"{subExpr.NormalizedFormula} {typeName}:{rolled.Total}");
+            }
+
+            breakdown = string.Join(" + ", detailPieces);
+            return result;
+        }
+
+        var singleRoll = DiceExpressionParser.Roll(_dice, expr, isCrit, critRule);
+        breakdown = singleRoll.Breakdown;
+        return [new DamagePart(splitTypes[0], singleRoll.Total, expr.NormalizedFormula)];
+    }
+
+    private static List<DamagePart> AggregateDamageParts(IEnumerable<DamagePart> parts)
+    {
+        var grouped = new Dictionary<string, (string DisplayName, int Total, List<string> Dice)>(StringComparer.OrdinalIgnoreCase);
+        foreach (var p in parts)
+        {
+            if (p.Amount <= 0) continue;
+            string key = p.NormalizedType;
+            if (!grouped.TryGetValue(key, out var entry))
+            {
+                entry = (key, 0, []);
+            }
+            entry.Total += p.Amount;
+            if (!string.IsNullOrWhiteSpace(p.DiceLabel) && !entry.Dice.Contains(p.DiceLabel))
+                entry.Dice.Add(p.DiceLabel);
+            grouped[key] = entry;
+        }
+
+        return grouped.Values
+            .Select(v => new DamagePart(v.DisplayName, v.Total, string.Join("+", v.Dice)))
+            .ToList();
+    }
+
+    private void PushSpellSquare(string title, string sub, string caption, string rollVal, int dmg, int thunder, int diceCount, bool crit, bool fail, string detail, IReadOnlyList<DamagePart>? damageParts = null)
     {
         var sq = new AttackRollSquare
         {
@@ -1169,6 +1255,7 @@ public sealed class CombatEngine
             IsBankedGrandSolo = IsGrandSoloActive && dmg > 0,
             GrandSoloTurnNumber = IsGrandSoloActive ? GrandSoloTurnNumber : 0,
             ShowPowerPill = false,
+            DamageBreakdown = damageParts ?? Array.Empty<DamagePart>(),
             DetailLine = detail
         };
 
@@ -1220,6 +1307,10 @@ public sealed class CombatEngine
         int darts = GrandSoloBankedDarts;
         int dice = GrandSoloBankedDice;
         int crits = GrandSoloBankedCrits;
+        var bankedByType = GrandSoloBankedDamageByType;
+        string bankedTypeSummary = bankedByType.Count > 0
+            ? $" [{string.Join(" · ", bankedByType.Select(p => p.SummaryPillLabel))}]"
+            : string.Empty;
 
         LastDetonatedDamage = detonated;
         TotalDamageDealtInCombat += detonated;
@@ -1250,13 +1341,14 @@ public sealed class CombatEngine
                     GrandSoloTurnNumber = s.GrandSoloTurnNumber,
                     IsHalfDamageExtra = s.IsHalfDamageExtra,
                     ShowPowerPill = s.ShowPowerPill,
+                    DamageBreakdown = s.DamageBreakdown,
                     DetailLine = s.DetailLine
                 };
             }
         }
 
-        LastTurnTransitionBanner = $"★ TIME RESUMED — Detonated {detonated} DMG ({darts} hits, {dice} dice, {crits} crits)!";
-        AddLog(LogCategory.GrandSolo, $"★ TIME RESUMES — GRAND SOLO DETONATION! {darts} hit(s) ({dice} dice, {crits} crits) dealt {detonated} TOTAL DAMAGE!");
+        LastTurnTransitionBanner = $"★ TIME RESUMED — Detonated {detonated} DMG{bankedTypeSummary} ({darts} hits, {dice} dice, {crits} crits)!";
+        AddLog(LogCategory.GrandSolo, $"★ TIME RESUMES — GRAND SOLO DETONATION! {darts} hit(s) ({dice} dice, {crits} crits) dealt {detonated} TOTAL DAMAGE{bankedTypeSummary}!");
         return detonated;
     }
 

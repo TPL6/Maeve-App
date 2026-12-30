@@ -366,6 +366,47 @@ try
             "End Battle resets Turn to 1 and clears all Notes & combat buffs");
         Assert(skillEngine.CurrentHp == 43 && skillEngine.CurrentMana == 17 && skillEngine.SpyFluteAmmo == 5,
             "End Battle preserves current HP (43), Mana (17), and Spy Flute Ammo (5)");
+
+        // 12. Separated Damage Types on Attack Squares, Multi-Type Spells (World's End Chord) & Live Board Summary Subtraction
+        skillEngine.ResetCombat();
+        skillEngine.CastResonantQuagmire(spendCost: false);
+        skillEngine.CastBuffFlauta(NoteType.Treble, requireNoteAndMana: false);
+        skillEngine.CastBuffFlauta(NoteType.Treble, requireNoteAndMana: false);
+        skillEngine.CastBuffFlauta(NoteType.Tempo, requireNoteAndMana: false);
+        var spyDart = AbilityLibraryService.CreateDefaultMaeveAbilities().First(a => a.Name == "Spy Flute Dart");
+        var rolledDarts = skillEngine.RollCustomAbility(spyDart);
+        Assert(rolledDarts != null && rolledDarts.Count == 3, "Rolled 3 buffed Spy Flute darts");
+        var firstHit = rolledDarts!.First(s => !s.IsCriticalFail);
+        Assert(firstHit.DamageBreakdown.Count == 2 &&
+               firstHit.DamageBreakdown.Any(p => p.NormalizedType == "Piercing" && p.Amount > 0) &&
+               firstHit.DamageBreakdown.Any(p => p.NormalizedType == "Thunder" && p.Amount > 0),
+            "Spy Flute Dart separates Piercing and Thunder damage on each roll square");
+        Assert(firstHit.DamageBreakdown.Sum(p => p.Amount) == firstHit.DamageValue,
+            "Sum of separated damage types equals square's total DamageValue");
+
+        // Board totals separate Piercing (PR) and Thunder (ER) and subtract cleanly when removing a missed dart
+        int piercingBefore = skillEngine.BoardDamageByType.First(p => p.NormalizedType == "Piercing").Amount;
+        int thunderBefore = skillEngine.BoardDamageByType.First(p => p.NormalizedType == "Thunder").Amount;
+        int dartPiercing = firstHit.DamageBreakdown.First(p => p.NormalizedType == "Piercing").Amount;
+        int dartThunder = firstHit.DamageBreakdown.First(p => p.NormalizedType == "Thunder").Amount;
+        skillEngine.RemoveRollSquareById(firstHit.Id);
+        int piercingAfter = skillEngine.BoardDamageByType.FirstOrDefault(p => p.NormalizedType == "Piercing")?.Amount ?? 0;
+        int thunderAfter = skillEngine.BoardDamageByType.FirstOrDefault(p => p.NormalizedType == "Thunder")?.Amount ?? 0;
+        Assert(piercingAfter == piercingBefore - dartPiercing && thunderAfter == thunderBefore - dartThunder,
+            "Deleting a missed dart subtracts exact Piercing and Thunder amounts from BoardDamageByType");
+
+        // World's End Chord rolls 6d10 Thunder + 6d10 Force independently as two separated types!
+        skillEngine.ResetCombat();
+        skillEngine.CurrentMana = 60;
+        for (int i = 0; i < 5; i++) skillEngine.AddNote(NoteType.Treble);
+        var worldsEnd = BattleSymphonyCatalog.AllSpells.First(s => s.Mechanic == SymphonySpellMechanic.WorldsEndChord);
+        Assert(skillEngine.CastSymphonySpell(worldsEnd), "Cast World's End Chord (5 Treble, 30M)");
+        var weSq = skillEngine.RollSquares[0];
+        Assert(weSq.DamageBreakdown.Count == 2 &&
+               weSq.DamageBreakdown.Any(p => p.NormalizedType == "Thunder" && p.Amount >= 6) &&
+               weSq.DamageBreakdown.Any(p => p.NormalizedType == "Force" && p.Amount >= 6) &&
+               weSq.DamageBreakdown.Sum(p => p.Amount) == weSq.DamageValue,
+            "World's End Chord separates Thunder (ER) and Force (MR) damage independently");
     }
     finally
     {
